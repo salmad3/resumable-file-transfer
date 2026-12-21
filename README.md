@@ -48,7 +48,9 @@ cmp README.md build/copy.md
 Interrupt a larger upload and run `put` again with the same file. The
 client asks for the stored offset before sending more data. Downloads
 verify the digest before creating the destination and refuse to overwrite
-an existing path.
+an existing path. If `put` finds the file already published, it reads
+the stored bytes back to verify their digest. To check an entire
+restored store, [run the offline checker](docs/storage.md#check-a-restored-store).
 
 ## Why did Go take longer to publish files?
 

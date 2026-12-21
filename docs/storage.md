@@ -100,6 +100,32 @@ before making repairs. Reclaim published objects during maintenance
 because the protocol has no delete command. Keep backups separate from
 the active tree.
 
+## Check a restored store
+
+A disk error can change a byte without changing the file size. `STAT`
+reports the published size. The Python client reads the object back
+when `put` finds an existing copy and checks its digest.
+Stop the server and run the [integrity check](../tools/check_store.py)
+as the account that owns the store. Use the same root as the server.
+
+```sh
+python3 tools/check_store.py build/lab/data
+```
+
+The checker takes the server’s exclusive lock and reads each published
+file in 1 MiB blocks. It compares SHA-256 with the filename. The
+`staged` count covers unfinished uploads, whose final digest cannot
+validate a partial file. A `pending_cleanup` entry is a second name for
+a published file. The checker leaves both names in place for the server
+to reconcile.
+
+Exit status 0 means the inspected files passed. Status 1 indicates a
+problem in the tree. Inspect the paths on standard error and recover
+damaged data from a verified backup. Status 2 means the checker could
+not scan the root, for example because the server still holds the lock.
+Compare the inventory with an independent backup manifest to detect
+missing files. The checker makes no repairs.
+
 ## What happens when the disk fills?
 
 If a write or a file sync fails on a new upload, the server tries to
