@@ -115,3 +115,11 @@ rust-ha: build/rust-server-ha
 build/rust-server-ha: $(wildcard rust/src/*.rs) rust/Cargo.toml rust/Cargo.lock Makefile | build
 	cd rust && cargo build --release --locked --features postgres --target-dir ../build/ha-target
 	cp build/ha-target/release/server $@
+
+.PHONY: instrument-ha
+instrument-ha: | build
+	$(CC) $(CPPFLAGS) -DWITH_POSTGRES $(STRICT) -O1 -g -fno-omit-frame-pointer \
+		-fsanitize=$(SANITIZERS) -fno-sanitize-recover=all $(SOURCES) $(LDFLAGS) \
+		$(CRYPTO) $(shell $(PKG_CONFIG) --cflags --libs libpq) -o build/c-ha-sanitize
+	cd go && go build -mod=readonly -race -tags postgres -o ../build/go-ha-race .
+	$(PYTHON) -B tests/postgres_contract.py build/c-ha-sanitize build/go-ha-race
