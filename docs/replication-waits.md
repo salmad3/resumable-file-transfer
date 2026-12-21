@@ -1,13 +1,14 @@
 # Replication waits at 40 workflows per second
 
-Each service sustained 40 workflows per second for five minutes in
-one paired trial. The next five readiness checks expired before a
-repeat could start. Three consecutive passes remain unverified.
+The initial comparison produced one passing pair. In
+[nine repeat trials](#repeat-trials-after-promotion) with the same
+workload and storage settings, both services passed together
+three times. The longest streak was two.
 
-The passing trial kept PostgreSQL's 4 ms commit delay and disabled
-ext4 batching on the two log disks in each service. Only that trial
-had no observed writes from other PostgreSQL processes on the Mac.
-We cannot tell how much the filesystem setting helped.
+The passing configuration used a 4 ms PostgreSQL commit delay and
+disabled ext4 batching on the log disks. In the initial comparison,
+only that run had no observed writes from other PostgreSQL processes
+on the Mac. We cannot isolate the effect of the filesystem setting.
 
 ## What counted as a pass
 
@@ -29,7 +30,8 @@ The virtual log disks kept write barriers enabled.
 
 ## Paired trials
 
-The [measurements](../bench/replication-waits.json) include every launch.
+The [measurements](../bench/replication-waits.json) cover the initial
+comparison.
 Files and Directory count verified workflows. Missed counts
 both full queues and late starts. Errors count failures after the
 client admitted a workflow. The load column gives the median of the
@@ -72,6 +74,57 @@ maximum start lateness. Workflow latency includes time in the queue.
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | ext4-1 | 299.594 s | Files | 25.99 ms | 105.59 ms | 0.638 ms | 0 of 59 |
 | ext4-1 | 299.594 s | Directory | 23.36 ms | 103.72 ms | 0.277 ms | 0 of 59 |
+
+## Repeat trials after promotion
+
+We repeated the `ext4-1` workload on one 14-core M3 Max Mac with
+36 GB of memory and one SSD. The service binaries and
+[pass criteria](#what-counted-as-a-pass) stayed the same. Both
+controllers had to exit successfully. Any monitoring error or gap
+over 2.5 seconds in a service or disk trace failed the trial.
+
+For each launch, Files and Directory count successful workflows
+by service. Misses and errors combine both clients. A dash means
+at least one final controller report was missing.
+
+| Run | Files | Directory | Misses | Errors | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| idle-1 | 11,585 | 11,646 | 683 | 86 | Workload failed |
+| idle-2 | 12,000 | 12,000 | 0 | 0 | Pass |
+| idle-3 | 12,000 | 12,000 | 0 | 0 | Pass |
+| idle-4 | 4,916 | 4,915 | — | — | Interrupted |
+| idle-5 | 11,977 | 11,985 | 38 | 0 | Workload failed |
+| idle-6 | 12,000 | 12,000 | 0 | 0 | Pass |
+| idle-7 | 12,000 | 12,000 | — | — | File backup failed |
+| idle-8 | 11,847 | 11,824 | 248 | 81 | Workload failed |
+| idle-9 | 11,797 | 11,886 | 317 | 0 | Workload failed |
+
+The interruption in `idle-4` ended the streak at two. Both clients
+last reported at 123 seconds. In `idle-7`, both workloads finished.
+The directory matched all 10,000 tenant generations and cleared the old
+leases. The file service's `pg_basebackup` exited with code 1 before
+restore. The cause remains unknown. We added
+[backup diagnostics](../cluster/guest_restore.py) before `idle-8`.
+
+In `idle-8`, full queues cost the clients 248 starts. Of the 81 errors
+after admission, 76 were empty replies and five were backend I/O errors.
+Both services recorded gaps of about 3.2 seconds between observations.
+The logs cannot establish which unanswered writes committed.
+
+We tightened the checks before launch as the series progressed.
+For the two minutes before `idle-9`, the one-minute load average
+had to stay at or below 10 and the five-minute average at or below
+12. We also required normal memory pressure and observed background
+writes of at most 8 MiB/s in each sample.
+Memory pressure rose during traffic. Of the 317 missed starts,
+285 hit full queues and 32 exceeded the 50 ms start limit.
+
+The host monitor checked for native PostgreSQL processes every five
+seconds and found none during the three passing workloads. Sampling
+can miss short jobs, hidden processes and databases inside other guests.
+Monitoring ended 0.99 seconds before the last client exited in
+`idle-8` and 0.34 seconds early in `idle-9`. Both runs had already
+failed the workload checks.
 
 ## Where progress slowed
 

@@ -83,11 +83,32 @@ can check the offset through a second route. If the whole site fails,
 [recovery from archived WAL](docs/site-recovery.md) can bring back an
 aborted upload. The drill checks the client's receipt before resuming.
 
+## Recovery under load
+
+The file service and the [peer directory](https://github.com/salmad3/peer-directory)
+passed [three of nine trials](docs/replication-waits.md#repeat-trials-after-promotion)
+on one Mac with a shared SSD. They passed twice in a row, short of
+our target of three consecutive passes.
+
+After standby promotion, each client scheduled 40 workflows per second
+for five minutes across 10,000 tenants. Each service had to complete
+12,000 workflows and verify its restore. The final trial ended with 317
+missed starts across both clients.
+
+In trial 7 both clients finished, but the file backup failed before
+restore. The cause remains unknown. In trial 8 the file client received
+26 empty replies. The traces cannot tell us which writes committed.
+
+Performance across independent hosts remains unverified. The separate
+[writer loss test](docs/under-load.md#abrupt-writer-loss-during-traffic)
+covers requests in flight during failover.
+
 ## Verify the implementations
 
-The [paired trials](docs/isolation.md) trace missed starts at 40 workflows
-per second per service. The [replication traces](docs/replication-waits.md)
-show how long both log disks took to flush and which runs passed recovery.
+On each push, [GitHub Actions](.github/workflows/verify.yml) runs a
+15-second replication workload. The paired trials run separately.
+The [scheduling analysis](docs/isolation.md) explains how the clients
+count missed starts.
 
 ```sh
 make test-c     # C server and Python clients
