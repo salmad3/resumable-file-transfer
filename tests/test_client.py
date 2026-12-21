@@ -1,6 +1,7 @@
 """Exercise the public CLI, token handling and one-shot wire client."""
 
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -11,13 +12,14 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 from unittest.mock import call, patch
 
 from support import TOKEN, Server
 
 from client import Client, ProtocolError, ServerError
+from client.__main__ import main
 
 
 @contextmanager
@@ -348,6 +350,45 @@ class ClientTests(unittest.TestCase):
             old = hashlib.sha256(b"first").hexdigest()
             self.assertEqual(client.stat(old).state, "done")
             self.assertNotEqual(client.put(source).sha256, old)
+
+    def test_connection_failure_after_send_prints_recovery_advice(self):
+        command = ["abort", "a" * 64]
+        argv = [
+            "client",
+            "--tls",
+            "--port",
+            "1",
+            "--token-file",
+            str(self.token),
+            *command,
+        ]
+        for failure in (
+            ssl.SSLEOFError(),
+            ssl.SSLZeroReturnError(),
+            ConnectionAbortedError(),
+        ):
+            with (
+                self.subTest(error=type(failure).__name__),
+                patch.object(sys, "argv", argv),
+                patch.object(Client, "_connect") as connect,
+                redirect_stderr(io.StringIO()) as diagnostic,
+            ):
+                sock = connect.return_value.__enter__.return_value
+                sock.send.side_effect = len
+                sock.recv.side_effect = failure
+                self.assertEqual(main(), 1)
+                self.assertEqual(sock.send.call_count, 1)
+                self.assertIn("other writers", diagnostic.getvalue())
+                self.assertNotIn(TOKEN, diagnostic.getvalue())
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(
+                Client, "_connect", side_effect=ssl.SSLCertVerificationError()
+            ),
+            redirect_stderr(io.StringIO()) as diagnostic,
+        ):
+            self.assertEqual(main(), 1)
+            self.assertNotIn("other writers", diagnostic.getvalue())
 
     def test_ambiguous_abort_warns_against_replay(self):
         for reply in [b"", b"ERR IO\n"]:

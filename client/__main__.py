@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import ssl
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -59,9 +60,25 @@ def main() -> int:
         print(json.dumps(result))
     except (ServerError, ProtocolError, OSError, ValueError) as exc:
         print(f"{args.command}: {exc}", file=sys.stderr)
-        uncertain = isinstance(
-            exc, (TimeoutError, ConnectionResetError, BrokenPipeError, ProtocolError)
-        ) or (isinstance(exc, ServerError) and exc.code == "IO")
+        # A TLS close or a reset can arrive after the server commits. A
+        # failed certificate check happens before the client sends a request.
+        uncertain = (
+            isinstance(
+                exc,
+                (
+                    TimeoutError,
+                    ConnectionResetError,
+                    ConnectionAbortedError,
+                    BrokenPipeError,
+                    ProtocolError,
+                ),
+            )
+            or (
+                isinstance(exc, ssl.SSLError)
+                and not isinstance(exc, ssl.SSLCertVerificationError)
+            )
+            or (isinstance(exc, ServerError) and exc.code == "IO")
+        )
         if isinstance(exc, IntegrityError):
             print(
                 "Keep the source and check the stored copy before retrying.",
