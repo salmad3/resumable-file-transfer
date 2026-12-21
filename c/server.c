@@ -1,5 +1,6 @@
 #include "accept.h"
 #include "auth.h"
+#include "postgres.h"
 #include "service.h"
 #include "wire.h"
 
@@ -115,6 +116,9 @@ static void *worker(void *arg) {
             pthread_cond_wait(&available, &gate);
         if (!queued) {
             pthread_mutex_unlock(&gate);
+#ifdef WITH_POSTGRES
+            postgres_disconnect();
+#endif
             return NULL;
         }
         Job job = jobs[head];
@@ -306,10 +310,16 @@ int main(int argc, char **argv) {
     }
     size_t tenants = auth_load(argv[2]);
     bool ok = false;
-    if (tenants && (active = calloc(tenants, sizeof(*active))) &&
-        service_init(argv[3], tenants, (size_t)limit)) {
-        ok = start((uint16_t)port);
-        service_destroy();
+    if (tenants && (active = calloc(tenants, sizeof(*active)))) {
+#ifdef WITH_POSTGRES
+        if (!strcmp(argv[3], "@postgres") && postgres_init((size_t)limit))
+            ok = start((uint16_t)port);
+#else
+        if (strcmp(argv[3], "@postgres") && service_init(argv[3], tenants, (size_t)limit)) {
+            ok = start((uint16_t)port);
+            service_destroy();
+        }
+#endif
     }
     free(active);
     auth_destroy();

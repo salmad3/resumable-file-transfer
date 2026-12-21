@@ -1,3 +1,4 @@
+#include "postgres.h"
 #include "service.h"
 #include "wire.h"
 
@@ -419,6 +420,11 @@ void service_handle(Request *r) {
         }
     }
 
+#ifdef WITH_POSTGRES
+    postgres_execute(r, t.op == PUT ? t.data : NULL, t.op == PUT ? (size_t)t.size : 0);
+    free(t.data);
+    return;
+#endif
     Tenant *tenant = &accounts[r->tenant];
     Result result = IO;
     pthread_mutex_lock(&tenant->lock);

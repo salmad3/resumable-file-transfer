@@ -19,6 +19,13 @@ build:
 build/c-server: $(SOURCES) $(HEADERS) Makefile | build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(STRICT) $(SOURCES) $(LDFLAGS) $(CRYPTO) -o $@
 
+.PHONY: c-ha
+c-ha: build/c-server-ha
+
+build/c-server-ha: $(SOURCES) $(HEADERS) Makefile | build
+	$(CC) $(CPPFLAGS) -DWITH_POSTGRES $(CFLAGS) $(STRICT) $(SOURCES) $(LDFLAGS) \
+		$(CRYPTO) $(shell $(PKG_CONFIG) --cflags --libs libpq) -o $@
+
 build/sanitize: $(SOURCES) $(HEADERS) Makefile FORCE | build
 	$(CC) $(CPPFLAGS) $(STRICT) -O1 -g -fno-omit-frame-pointer -fsanitize=$(SANITIZERS) \
 		-fno-sanitize-recover=all $(SOURCES) $(LDFLAGS) $(CRYPTO) -o $@
