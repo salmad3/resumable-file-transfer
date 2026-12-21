@@ -30,6 +30,19 @@ make verify
 make edge
 ```
 
+## Check replication separately
+
+`make verify-ha` builds the three database adapters with libpq, pgx and
+tokio-postgres. It tests interrupted commits, checks Prometheus rules and
+runs the [three-node drill](cluster.md) behind HAProxy. Each database
+process uses a private Unix socket. See the [traffic driver](../bench/sustain.md)
+for the measurement method.
+
+`make instrument-ha` repeats the PostgreSQL interruption tests with the C
+sanitizer build and the Go race detector. CI enables both address and
+undefined behavior checks. The login warning fixture requires PostgreSQL
+17 or later. The other interruption tests also run on PostgreSQL 16.
+
 ## Choose a check
 
 | Command | What it exercises |

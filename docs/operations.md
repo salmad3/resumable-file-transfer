@@ -1,4 +1,7 @@
-# Running a shard
+# Running a standalone shard
+
+For servers sharing a PostgreSQL writer, use the [replication guide](cluster.md)
+and [routing and monitoring instructions](../ops/README.md).
 
 Each process serves the tenants in one credential file. Send every request
 for a given tenant to the same process. A tenant name comes from the
@@ -116,5 +119,5 @@ TCP session can contain an application error. Collect per-command result
 codes and durations at the client, plus open descriptors, memory, disk
 space and TLS failures at the host. Set alerts from the workload and
 service objectives. Exercise shard loss, recovery and key rotation before
-depending on the service. There is no replicated state, automated
-failover, audit trail or control plane in this repository.
+depending on the service. Standalone processes hold their own state.
+Deploy an audit trail and a control plane separately if you need them.

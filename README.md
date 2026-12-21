@@ -2,9 +2,9 @@
 
 If a server stops halfway through an upload, the next server can pick up
 at the stored byte offset. The C, Go and Rust implementations share a
-protocol and disk layout. Only one process can own the store at a time.
+protocol. In standalone mode, one process owns the local store at a time.
 
-[Storage protocol](docs/storage.md) · [Client](docs/client.md) · [Operations](docs/operations.md) · [Load test](docs/scale.md)
+[Storage protocol](docs/storage.md) · [Client](docs/client.md) · [Operations](docs/operations.md) · [Replication](docs/cluster.md) · [Load test](docs/scale.md)
 
 ## What survives a restart?
 
@@ -54,11 +54,24 @@ restored store, [run the offline checker](docs/storage.md#check-a-restored-store
 
 ## What does a device flush cost?
 
-On macOS all three servers request a device flush before acknowledging
-writes. In a [paired experiment](docs/sync.md), the Go server published
+On macOS all three standalone servers request a device flush before
+acknowledging writes. In a [paired experiment](docs/sync.md), the Go server published
 256 new 4 KiB objects in a median of 1.61 seconds. A temporary build
 using plain `fsync` took 0.054 seconds. Read times overlapped. The
 experiment measures latency and leaves power loss untested.
+
+## Run several servers on one shard
+
+An upload can start on the C server and finish on the Rust server while
+both stay online. Each chunk goes through the same PostgreSQL writer.
+The Go server can read the published object after the synchronous standby
+applies the commit.
+
+Run `make verify-ha` to [exercise failover](docs/cluster.md). The drill
+stops each server, changes the database writer under load and checks every
+acknowledged write. The [operations guide](ops/README.md) covers HAProxy
+routing, replay lag and alerts. The [traffic driver](bench/sustain.md)
+measures latency from each scheduled arrival.
 
 ## Verify the implementations
 
@@ -74,7 +87,7 @@ and the [10,000-tenant trial](docs/scale.md). Each tenant has its own
 object quota. Principals in the same tenant share access to uploads.
 The current limits are 64 MiB per object and 1 MiB per chunk.
 
-The backend binds to loopback and assumes a trusted local filesystem.
-It has no replication or online deletion of published objects. Review
+The standalone server binds to loopback and requires a trusted local
+filesystem. Neither mode supports online deletion of published objects. Review
 [capacity and recovery](docs/storage.md#disk-layout-and-recovery)
 before using it with valuable data.

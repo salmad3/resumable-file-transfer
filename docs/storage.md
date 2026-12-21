@@ -43,6 +43,9 @@ after assembly to detect corruption during storage or transport.
 
 ## Disk layout and recovery
 
+This section covers the standalone store. The [replicated store](cluster.md)
+keeps the same wire commands and stores chunks in PostgreSQL.
+
 Use a dedicated local directory owned by the server account, with mode
 `0700` and no special mode bits such as setgid. Keep parent directories
 trusted. One process holds an exclusive advisory lock on the root
