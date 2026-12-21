@@ -1,8 +1,11 @@
-# Why did the Go uploads take longer?
+# What does a device flush cost on macOS?
 
-In the [tenant trial](scale.md), Go’s 99th percentile was 733 ms for
-publication and 6.7 ms for the read phase. The protocol and data were
-the same across languages. The filesystem calls differed.
+An early tenant trial had a large gap in publication
+latency. Go requested a device flush while C and Rust used plain
+`fsync`. To separate the sync call from the choice of language, we
+ran two builds of the same Go server. All three servers now request
+the device flush on macOS. The [current measurements](scale.md) use
+that common policy.
 
 On the installed Darwin toolchain, `os.File.Sync` requests
 `F_FULLFSYNC` and falls back to `fsync` on `ENOTSUP`. Inspect the

@@ -52,13 +52,13 @@ an existing path. If `put` finds the file already published, it reads
 the stored bytes back to verify their digest. To check an entire
 restored store, [run the offline checker](docs/storage.md#check-a-restored-store).
 
-## Why did Go take longer to publish files?
+## What does a device flush cost?
 
-On macOS, Go’s native sync path requests a device flush. In a
-[paired experiment](docs/sync.md), publishing 256 new 4 KiB objects
-took a median of 1.61 seconds. A temporary Go build using plain `fsync`
-took 0.054 seconds. Read times overlapped. The server keeps Go’s native
-sync behavior.
+On macOS all three servers request a device flush before acknowledging
+writes. In a [paired experiment](docs/sync.md), the Go server published
+256 new 4 KiB objects in a median of 1.61 seconds. A temporary build
+using plain `fsync` took 0.054 seconds. Read times overlapped. The
+experiment measures latency and leaves power loss untested.
 
 ## Verify the implementations
 

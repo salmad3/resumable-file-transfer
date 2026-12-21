@@ -45,6 +45,22 @@ static Tenant *accounts;
 static size_t account_count;
 static size_t capacity;
 
+/* Match Go's macOS flush policy for files and directory entries. Only
+ * an unsupported full flush permits falling back to an ordinary sync. */
+static int sync_storage(int fd) {
+    int result;
+    do {
+#ifdef F_FULLFSYNC
+        result = fcntl(fd, F_FULLFSYNC, 0);
+        if (result < 0 && errno == ENOTSUP)
+            result = fsync(fd);
+#else
+        result = fsync(fd);
+#endif
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+
 static bool private_directory(int fd) {
     struct stat s;
     return fstat(fd, &s) == 0 && S_ISDIR(s.st_mode) && s.st_uid == geteuid() &&
@@ -183,7 +199,7 @@ static bool inventory(int dir, Tenant *tenant) {
         if (closedir(stream) != 0 || !ok)
             return false;
         if (!*stale) {
-            if (fsync(dir) != 0)
+            if (sync_storage(dir) != 0)
                 return false;
             tenant->used = used;
             tenant->counted = true;
@@ -191,7 +207,7 @@ static bool inventory(int dir, Tenant *tenant) {
         }
         /* Never mutate a directory during enumeration. Normally at most
          * one publish per tenant can be interrupted. */
-        if (fsync(dir) != 0 || unlinkat(dir, stale, 0) != 0)
+        if (sync_storage(dir) != 0 || unlinkat(dir, stale, 0) != 0)
             return false;
     }
 }
@@ -200,7 +216,7 @@ static int open_tenant(Tenant *tenant, const char *name) {
     if (!tenant->counted) {
         if (mkdirat(root_fd, name, 0700) != 0 && errno != EEXIST)
             return -1;
-        if (fsync(root_fd) != 0)
+        if (sync_storage(root_fd) != 0)
             return -1;
     }
     int dir = openat(root_fd, name, DIRECTORY_FLAGS);
@@ -238,7 +254,7 @@ static bool disk_append(int fd, const Transfer *t) {
             return false;
         written += (size_t)n;
     }
-    return fsync(fd) == 0;
+    return sync_storage(fd) == 0;
 }
 
 static Result verify(int fd, const Transfer *t) {
@@ -267,7 +283,7 @@ out:
 }
 
 static Result discard(int dir, Tenant *tenant, const Transfer *t, Result result) {
-    if (unlinkat(dir, t->part, 0) != 0 || fsync(dir) != 0)
+    if (unlinkat(dir, t->part, 0) != 0 || sync_storage(dir) != 0)
         return IO;
     tenant->used--;
     return result;
@@ -292,9 +308,9 @@ static Result append(int dir, Tenant *tenant, Transfer *t, bool create) {
          * the next STAT discover the actual length. */
         if (create) {
             if (unlinkat(dir, t->part, 0) == 0)
-                (void)fsync(dir);
+                (void)sync_storage(dir);
         } else if (ftruncate(fd, (off_t)t->offset) == 0) {
-            (void)fsync(fd);
+            (void)sync_storage(fd);
         }
     } else {
         t->offset += t->size;
@@ -305,13 +321,13 @@ static Result append(int dir, Tenant *tenant, Transfer *t, bool create) {
     if (result == DIGEST)
         return discard(dir, tenant, t, DIGEST);
     if (result == PART)
-        return !create || fsync(dir) == 0 ? PART : IO;
+        return !create || sync_storage(dir) == 0 ? PART : IO;
     if (result != DONE)
         return IO;
 
     /* The durable link must precede removal of the only staging name. */
-    if (linkat(dir, t->part, dir, t->blob, 0) != 0 || fsync(dir) != 0 ||
-        unlinkat(dir, t->part, 0) != 0 || fsync(dir) != 0)
+    if (linkat(dir, t->part, dir, t->blob, 0) != 0 || sync_storage(dir) != 0 ||
+        unlinkat(dir, t->part, 0) != 0 || sync_storage(dir) != 0)
         return IO;
     return DONE;
 }

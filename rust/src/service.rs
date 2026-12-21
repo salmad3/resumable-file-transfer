@@ -77,6 +77,29 @@ impl Reply {
     }
 }
 
+// Match Go's macOS flush policy for files and directory entries.
+#[cfg(any(target_os = "macos", test))]
+fn sync_with_fallback(
+    mut full: impl FnMut() -> rustix::io::Result<()>,
+    mut plain: impl FnMut() -> rustix::io::Result<()>,
+) -> rustix::io::Result<()> {
+    rustix::io::retry_on_intr(|| match full() {
+        Err(Errno::NOTSUP) => plain(),
+        result => result,
+    })
+}
+
+fn sync_storage(file: &File) -> rustix::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        sync_with_fallback(|| rustix::fs::fcntl_fullfsync(file), || fsync(file))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        rustix::io::retry_on_intr(|| fsync(file))
+    }
+}
+
 fn directory(parent: impl AsFd, path: &Path) -> io::Result<File> {
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let fd = File::from(openat(parent, path, flags, Mode::empty())?);
@@ -147,12 +170,12 @@ fn inventory(dir: &File) -> io::Result<usize> {
         }
         count += 1;
     }
-    fsync(dir)?;
+    sync_storage(dir)?;
     if !stale.is_empty() {
         for name in stale {
             unlinkat(dir, name, AtFlags::empty())?
         }
-        fsync(dir)?;
+        sync_storage(dir)?;
     }
     Ok(count)
 }
@@ -219,7 +242,7 @@ impl<'a> Transfer<'a> {
 
     fn discard(&self, dir: &File, count: &mut usize) -> io::Result<()> {
         unlinkat(dir, self.stage.as_str(), AtFlags::empty())?;
-        fsync(dir)?;
+        sync_storage(dir)?;
         *count -= 1;
         Ok(())
     }
@@ -244,20 +267,20 @@ impl<'a> Transfer<'a> {
         }
         let append = file
             .write_all_at(chunk, offset as u64)
-            .and_then(|_| fsync(&file).map_err(Into::into));
+            .and_then(|_| sync_storage(&file).map_err(Into::into));
         if let Err(e) = append {
             // If rollback fails, STAT discovers the length left on disk.
             if create {
                 self.discard(dir, count)?;
             } else if file.set_len(offset as u64).is_ok() {
-                let _ = fsync(&file);
+                let _ = sync_storage(&file);
             }
             return Err(e);
         }
         let next = offset + chunk.len();
         if next < total {
             if create {
-                fsync(dir)?
+                sync_storage(dir)?
             }
             return Ok(Reply::Part(next));
         }
@@ -266,9 +289,9 @@ impl<'a> Transfer<'a> {
             return Ok(Reply::Error("DIGEST"));
         }
         linkat(dir, stage, dir, self.blob.as_str(), AtFlags::empty())?;
-        fsync(dir)?;
+        sync_storage(dir)?;
         unlinkat(dir, stage, AtFlags::empty())?;
-        fsync(dir)?;
+        sync_storage(dir)?;
         Ok(Reply::Done(total))
     }
 
@@ -329,7 +352,7 @@ impl Service {
                 Ok(()) | Err(Errno::EXIST) => (),
                 Err(e) => return Err(e.into()),
             }
-            fsync(&self.root)?;
+            sync_storage(&self.root)?;
         }
         let dir = directory(&self.root, Path::new(name))?;
         if count.is_none() {
@@ -396,6 +419,24 @@ mod tests {
         fs,
         os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     };
+
+    #[test]
+    fn fall_back_only_for_unsupported_flushes() {
+        let unsupported = || Err(Errno::NOTSUP);
+        assert_eq!(sync_with_fallback(unsupported, || Ok(())), Ok(()));
+        assert_eq!(
+            sync_with_fallback(unsupported, || Err(Errno::IO)),
+            Err(Errno::IO)
+        );
+        let mut attempts = [Err(Errno::INTR), Err(Errno::IO)].into_iter();
+        assert_eq!(
+            sync_with_fallback(
+                || attempts.next().unwrap(),
+                || panic!("unexpected fallback")
+            ),
+            Err(Errno::IO)
+        );
+    }
 
     #[test]
     fn reject_out_of_bounds_before_allocating_a_chunk() {

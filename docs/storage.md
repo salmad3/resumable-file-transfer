@@ -75,13 +75,11 @@ directory, removes the staging name and syncs the directory again.
 Use a local filesystem that supports hard links, directory sync and
 advisory locking.
 
-On macOS, C calls `fsync` directly and Rust uses `rustix::fs::fsync`.
-The Go server uses `os.File.Sync`, which requests `F_FULLFSYNC` under
-Go 1.27.4 on this platform and falls back to `fsync` on `ENOTSUP`.
-A plain sync can leave data in a device cache. The full sync requests
-a device flush as well. Switching implementations can therefore change
-what an acknowledgment means on this platform. The [sync experiment](sync.md)
-measures time. Recovery after a power cut remains untested.
+On macOS, all three servers request a device flush with `F_FULLFSYNC`
+for both files and directories. They fall back to `fsync` if the operation
+returns `ENOTSUP`. Linux uses `fsync`. A completed sync can still depend on
+the filesystem, controller and drive. The [sync experiment](sync.md)
+measures elapsed time. Recovery after power loss remains untested.
 
 All three implementations check sync errors. C and Go also check the
 staging file’s close result. Rust releases the file through its standard

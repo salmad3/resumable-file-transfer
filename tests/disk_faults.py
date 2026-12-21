@@ -85,11 +85,31 @@ static ssize_t fault_read(int fd, void *data, size_t size, off_t pos)
     return pread(fd, data, size, pos);
 }
 
-static int fault_sync(int fd)
+static int fault_sync(int fd, bool full)
 {
+    static _Thread_local bool expecting_fallback;
     struct stat info;
     if (fstat(fd, &info) != 0)
         return -1;
+    if (full && S_ISREG(info.st_mode) && info.st_size == 6) {
+        if (inject("sync-eintr")) {
+            errno = EINTR;
+            return -1;
+        }
+        if (inject("unsupported") || inject("fallback-io")) {
+            expecting_fallback = true;
+            errno = ENOTSUP;
+            return -1;
+        }
+    }
+    if (!full && expecting_fallback) {
+        expecting_fallback = false;
+        fprintf(stderr, "ordinary sync fallback\n");
+        if (selected("fallback-io")) {
+            errno = EIO;
+            return -1;
+        }
+    }
     if ((S_ISREG(info.st_mode) && info.st_size == 6 && inject("file-sync")) ||
         (S_ISDIR(info.st_mode) &&
          fstatat(fd, TEST_BLOB, &info, AT_SYMLINK_NOFOLLOW) == 0 &&
@@ -97,6 +117,10 @@ static int fault_sync(int fd)
         errno = EIO;
         return -1;
     }
+#ifdef F_FULLFSYNC
+    if (full)
+        return fcntl(fd, F_FULLFSYNC, 0);
+#endif
     return fsync(fd);
 }
 
@@ -121,7 +145,13 @@ static int fault_unlink(int dir, const char *name, int flags)
 #define pwrite fault_write
 #define ftruncate fault_truncate
 #define pread fault_read
-#define fsync fault_sync
+// Exercise the full-sync decision on Linux too. The stand-in calls fsync
+// on systems without the native fcntl operation.
+#ifndef F_FULLFSYNC
+#define F_FULLFSYNC -1
+#endif
+#define fcntl(fd, cmd, arg) fault_sync((fd), true)
+#define fsync(fd) fault_sync((fd), false)
 #define linkat fault_link
 #define unlinkat fault_unlink
 """
@@ -189,6 +219,15 @@ class DiskFaults(unittest.TestCase):
         fired = [line for line in s.log.splitlines() if line.startswith(b"injected ")]
         expected = [] if fault == "control" else [f"injected {fault}".encode()]
         self.assertEqual(fired, expected)
+        self.assertEqual(
+            s.log.splitlines().count(b"ordinary sync fallback"),
+            int(fault in {"unsupported", "fallback-io"}),
+        )
+
+    def test_sync_policy(self):
+        self.check("sync-eintr", b"OK DONE 6\n")
+        self.check("unsupported", b"OK DONE 6\n")
+        self.check("fallback-io", b"ERR IO\n", staged=b"ab")
 
     def test_short_operations_and_interrupts(self):
         for fault in [
