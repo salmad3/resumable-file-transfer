@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -12,6 +13,98 @@ import time
 import uuid
 from collections import Counter
 from contextlib import ExitStack
+
+WAL_BYTES = 3 << 30
+WAL_CACHE = "none"
+WAL_ROOT = "/mnt/drill-wal"
+
+# Sent to the disposable Debian guest only after its host key and instance
+# identity have been checked. Never choose a disk by enumeration order.
+PREPARE_WAL = r"""
+serial=$1
+bytes=$2
+mountpoint=$3
+udevadm settle --timeout=10
+dev=$(readlink -e "/dev/disk/by-id/virtio-$serial")
+case "$dev" in /dev/vd[a-z]) ;; *) exit 1 ;; esac
+test -b "$dev"
+sys=/sys/block/${dev##*/}
+test "$(cat "$sys/serial")" = "$serial"
+test "$(blockdev --getsize64 "$dev")" = "$bytes"
+root=$(findmnt -nro MAJ:MIN --mountpoint /)
+root_path=$(readlink -e "/sys/dev/block/$root")
+case "$root_path/" in */block/"${dev##*/}"/*) exit 1 ;; esac
+layout=$(lsblk -nro TYPE "$dev")
+test "$layout" = disk
+mounts=$(lsblk -nro MOUNTPOINTS "$dev")
+test -z "$mounts"
+signatures=$(wipefs --noheadings --output TYPE "$dev")
+test -z "$signatures"
+
+mkdir -m 700 "$mountpoint"
+mkfs.ext4 -q -F -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$dev"
+mount -t ext4 -o nodev,nosuid,noexec,noatime,nodiscard "$dev" "$mountpoint"
+test "$(findmnt -nro MAJ:MIN --mountpoint "$mountpoint")" = "$(cat "$sys/dev")"
+test "$(stat -c %d "$mountpoint")" != "$(stat -c %d /)"
+chown postgres:postgres "$mountpoint"
+chmod 700 "$mountpoint"
+test "$(stat -c %U:%G:%a "$mountpoint")" = postgres:postgres:700
+"""
+
+# Read whole-disk counters even when the root filesystem uses a partition.
+# Linux exposes completed flushes only for the disk itself.
+READ_STORAGE = r"""
+serial=$1
+shift
+for target in "$@"; do
+    number=$(findmnt -nro MAJ:MIN --mountpoint "$target")
+    sys=$(readlink -e "/sys/dev/block/$number")
+    disk=$sys
+    if test -f "$sys/partition"; then disk=${sys%/*}; fi
+    fs=$(findmnt -nro FSTYPE,OPTIONS --mountpoint "$target")
+    if test "$target" != /; then test "$(cat "$disk/serial")" = "$serial"; fi
+    printf '%s %s %s %s ' "$target" "${sys##*/}" "${disk##*/}" "$fs"
+    cat "$disk/stat"
+done
+"""
+
+
+def storage_report(output, separate):
+    mounts = ["/", WAL_ROOT] if separate else ["/"]
+    lines = output.splitlines()
+    report = {"wal": None}
+    for line, expected in zip(lines, mounts, strict=True):
+        mount, device, disk, fs, options, *stats = line.split()
+        if (
+            mount != expected
+            or not re.fullmatch(r"vd[a-z]", disk)
+            or not re.fullmatch(disk + r"[0-9]*", device)
+            or len(stats) < 17
+            or not all(n.isdecimal() for n in stats)
+        ):
+            raise ValueError("invalid guest block device or counters")
+        flags = options.split(",")
+        if mount == WAL_ROOT and (
+            fs != "ext4"
+            or disk != device
+            or report["root"]["disk"] == "/dev/" + disk
+            or "rw" not in flags
+            or set(flags) & {"nobarrier", "barrier=0", "discard"}
+        ):
+            raise ValueError("invalid WAL mount")
+        report["root" if mount == "/" else "wal"] = {
+            "mount": mount,
+            "device": "/dev/" + device,
+            "disk": "/dev/" + disk,
+            "fstype": fs,
+            "options": flags,
+            "writes": int(stats[4]),
+            "sectors_written": int(stats[6]),
+            "write_ms": int(stats[7]),
+            "flushes": int(stats[15]),
+            "flush_ms": int(stats[16]),
+        }
+    return report
 
 
 def require_space(directory, gib):
@@ -155,7 +248,7 @@ def disk_args(disk):
     return ["-drive", f"if=virtio,format=qcow2,file={disk}"]
 
 
-def qemu(disk, iso, firmware, *, memory=768):
+def qemu(disk, iso, firmware, *, memory=768, cpus=2):
     return [
         "qemu-system-aarch64",
         "-M",
@@ -163,7 +256,7 @@ def qemu(disk, iso, firmware, *, memory=768):
         "-cpu",
         "host",
         "-smp",
-        "2",
+        str(cpus),
         "-m",
         str(memory),
         "-bios",
@@ -187,6 +280,8 @@ class Guest:
         self.id = str(uuid.uuid4())
         self.port = port
         self.proc = None
+        self.wal_root = None
+        self.wal_serial = "wal" + uuid.uuid4().hex[:16]
         self.mgmt = f"52:54:00:00:01:{index:02x}"
         self.mac = f"52:54:00:00:02:{index:02x}"
 
@@ -236,6 +331,36 @@ class Guest:
         (directory / "network-config").write_text(json.dumps(network) + "\n")
         seed(directory, self.path / "seed.iso")
 
+    def wal_args(self, options):
+        if (
+            not getattr(options, "separate_wal", False)
+            or self.name not in ("b", "c")
+            or not self.raw_disk
+        ):
+            return []
+        # A new file is mandatory. Never reuse an image on a subsequent boot.
+        image = self.path / "wal.raw"
+        with os.fdopen(
+            os.open(image, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+        ) as f:
+            f.truncate(WAL_BYTES)
+        self.wal_root = WAL_ROOT
+        return [
+            "-object",
+            "iothread,id=walio,poll-max-ns=0",
+            "-drive",
+            f"if=none,id=wal,format=raw,cache={WAL_CACHE},discard=ignore,werror=report,file={image}",
+            "-device",
+            f"virtio-blk-pci,drive=wal,iothread=walio,serial={self.wal_serial}",
+        ]
+
+    def storage_stats(self):
+        targets = "/" if self.wal_root is None else f"/ {WAL_ROOT}"
+        output = self.run(
+            f"sudo -n sh -eu -s -- {self.wal_serial} {targets}", READ_STORAGE
+        )
+        return storage_report(output, self.wal_root is not None)
+
     def boot(self, options, fabric):
         # Only the private Ethernet segment carries large replication
         # frames. Leave the management and client paths unchanged.
@@ -264,24 +389,34 @@ class Guest:
         with child, (self.path / "qemu.log").open("wb") as log:
             # Bound total host memory as the guest file caches grow.
             self.memory = 768 if options.reference else 384
+            # Keep both existing vCPUs for workers when isolating dispatch.
+            self.cpus = 3 if self.name == "client" and options.isolate_dispatch else 2
             self.reference = options.reference
             self.wal_buffers = "-1" if options.reference else "8MB"
-            args = qemu(
-                disk, self.path / "seed.iso", options.firmware, memory=self.memory
-            ) + [
-                "-uuid",
-                self.id,
-                "-serial",
-                f"file:{self.path}/console.log",
-                "-netdev",
-                f"user,id=mg,restrict=on,hostfwd=tcp:127.0.0.1:{self.port}-:22",
-                "-device",
-                f"virtio-net-pci,netdev=mg,romfile=,mac={self.mgmt}",
-                "-netdev",
-                f"socket,id=lan,fd={child.fileno()}",
-                "-device",
-                f"virtio-net-pci,netdev=lan,romfile=,mac={self.mac},host_mtu={self.data_mtu}",
-            ]
+            args = (
+                qemu(
+                    disk,
+                    self.path / "seed.iso",
+                    options.firmware,
+                    memory=self.memory,
+                    cpus=self.cpus,
+                )
+                + self.wal_args(options)
+                + [
+                    "-uuid",
+                    self.id,
+                    "-serial",
+                    f"file:{self.path}/console.log",
+                    "-netdev",
+                    f"user,id=mg,restrict=on,hostfwd=tcp:127.0.0.1:{self.port}-:22",
+                    "-device",
+                    f"virtio-net-pci,netdev=mg,romfile=,mac={self.mgmt}",
+                    "-netdev",
+                    f"socket,id=lan,fd={child.fileno()}",
+                    "-device",
+                    f"virtio-net-pci,netdev=lan,romfile=,mac={self.mac},host_mtu={self.data_mtu}",
+                ]
+            )
             self.proc = subprocess.Popen(
                 args,
                 pass_fds=(child.fileno(),),
@@ -379,6 +514,13 @@ class Guest:
                 "vm.dirty_bytes=8388608"
             )
         self.boot_id = self.run("cat /proc/sys/kernel/random/boot_id")
+        if self.wal_root:
+            self.run(
+                f"sudo -n sh -eu -s -- {self.wal_serial} {WAL_BYTES} {WAL_ROOT}",
+                PREPARE_WAL,
+                timeout=60,
+            )
+            self.storage_stats()
 
     def off(self):
         return self.proc is not None and self.proc.poll() is not None

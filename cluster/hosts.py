@@ -47,6 +47,39 @@ class Node:
     def query(self, sql):
         return self.run("psql -XAtqw -v ON_ERROR_STOP=1", sql + "\n")
 
+    def wal_directory(self):
+        # Only the original streaming replicas have a dedicated volume.
+        # The archive and both recovery copies must be self-contained.
+        if self.data == DATA and self.name in ("b", "c") and self.guest.wal_root:
+            return self.guest.wal_root + "/log"
+        return None
+
+    def initialize_segments(self):
+        # Avoid writing out an entire segment on each raw APFS allocation.
+        return not self.guest.raw_disk or self.guest.reference
+
+    def check_storage(self):
+        path = self.run('readlink -e "$PGDATA/pg_wal"')
+        if path != (self.wal_directory() or self.data + "/pg_wal"):
+            raise RuntimeError("unexpected PostgreSQL log location")
+        row = self.query("""SELECT current_setting('fsync'), current_setting('full_page_writes'),
+            current_setting('wal_sync_method'), current_setting('wal_init_zero'),
+            current_setting('wal_recycle')""")
+        sync, full, method, zero, recycle = row.split("|")
+        if sync != "on" or full != "on":
+            raise RuntimeError("unsafe PostgreSQL storage settings")
+        expected = "on" if self.initialize_segments() else "off"
+        if zero != expected or recycle != expected:
+            raise RuntimeError("unexpected PostgreSQL log allocation policy")
+        return {
+            "wal_directory": path,
+            "fsync": sync,
+            "full_page_writes": full,
+            "wal_sync_method": method,
+            "wal_init_zero": zero,
+            "wal_recycle": recycle,
+        }
+
     def start(self, *, source=None, password=None, downstream=None, restored=False):
         config = f"""
 listen_addresses = '{self.ip}'
@@ -65,8 +98,8 @@ wal_keep_size = '128MB'
 hot_standby = on
 synchronous_standby_names = '{downstream.name if downstream else ""}'
 wal_receiver_status_interval = '1s'
-wal_init_zero = {"off" if self.guest.raw_disk and not self.guest.reference else "on"}
-wal_recycle = {"off" if self.guest.raw_disk and not self.guest.reference else "on"}
+wal_init_zero = {"on" if self.initialize_segments() else "off"}
+wal_recycle = {"on" if self.initialize_segments() else "off"}
 wal_retrieve_retry_interval = '250ms'
 wal_sender_timeout = '5s'
 wal_receiver_timeout = '5s'
@@ -89,6 +122,8 @@ log_parameter_max_length_on_error = 0
                 raise ValueError("restore requires a fresh path without an upstream")
             config += "primary_conninfo = ''\nprimary_slot_name = ''\n"
         elif source:
+            directory = self.wal_directory()
+            wal = f"--waldir={shlex.quote(directory)} " if directory else ""
             role = f"repl_{self.name}"
             self.run(
                 'set -C; cat > "$PGDATA.pass"',
@@ -96,7 +131,7 @@ log_parameter_max_length_on_error = 0
             )
             self.run(
                 'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
-                f'pg_basebackup -h {source.ip} -U {role} -w -D "$PGDATA" -X stream -c fast; '
+                f'pg_basebackup {wal}-h {source.ip} -U {role} -w -D "$PGDATA" -X stream -c fast; '
                 'touch "$PGDATA/standby.signal"',
                 timeout=300,
             )

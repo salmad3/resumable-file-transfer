@@ -95,7 +95,14 @@ class Pair:
             report["pair_error"] = str(error)
             return report
         bounds = json.loads((self.peer / f"window-{name}").read_text())
-        seconds = overlap(window, bounds)
+        try:
+            seconds = overlap(window, bounds)
+        except ValueError:
+            # A guest duration inconsistent with the host clock cannot
+            # establish concurrency. Keep the measured client outcomes.
+            report["passed"] = False
+            report["pair_error"] = "invalid client timing envelope"
+            return report
         report["overlap_lower_bound_seconds"] = round(seconds, 6)
         if seconds < 0.9 * options.seconds:
             report["passed"] = False

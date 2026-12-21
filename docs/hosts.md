@@ -16,7 +16,7 @@ inside PostgreSQL and checks the outcome on the surviving writer.
 | Client | Writer connection | TLS traffic generator | Backup source |
 | Mac | Controller, NGINX, HAProxy, monitor and three servers | Same | Same |
 
-Each Linux guest boots a separate kernel with a private writable disk,
+By default, each Linux guest boots a separate kernel with a private disk,
 two virtual CPUs and 384 MiB of memory. The four disks share a read-only
 template and one physical storage device. The Mac runs the
 [Ethernet switch](../cluster/guests.py) and owns the QEMU processes.
@@ -45,8 +45,10 @@ Use an Apple silicon Mac with the [cluster build tools](cluster.md),
 OpenSSH, `hdiutil`, `qemu-img` and `qemu-system-aarch64` with HVF and user
 networking. The trial used QEMU 8.0.2. Each guest has a 16 GiB
 virtual disk. The builder checks for 6 GiB free on the template volume.
-The drill checks for 16 GiB free under `/tmp` and 8 GiB inside each guest.
-These checks do not reserve space. Monitor disk use during the run.
+The drill checks for 16 GiB free under `/tmp` and 8 GiB on each guest root
+disk. A pair needs 32 GiB free on the host. Separate log volumes raise
+the host minimum to 22 GiB for one lab or 44 GiB for a pair. These checks cannot reserve free space. Monitor
+disk use during the run.
 Run the commands from the repository root and keep the images in a
 private directory outside the checkout.
 
@@ -90,8 +92,28 @@ qemu-img compare -f qcow2 -F raw "$lab/template.qcow2" "$lab/template.raw"
 With `--image "$lab/template.raw"`, QEMU gives each guest its own
 disk I/O thread and honors flushes with `cache=none`. If cloning fails,
 the controller stops the trial without writing to the template.
-On raw clones, PostgreSQL skips zero filling and recycling WAL segments.
-Reserve space for growth even when the initial files are sparse.
+On raw disks, PostgreSQL skips zero filling and recycling WAL segments.
+Reserve space for growth even when the files start sparse.
+
+With `--separate-wal`, each of B and C gets a new 3 GiB raw disk and
+a separate QEMU I/O thread for its write-ahead log. Use a raw template
+without `--reference`. The guest checks the disk serial, size, root
+device, mounts and existing signatures before formatting it as ext4.
+PostgreSQL places the log on the new disk when it seeds each replica.
+The backup and restored copies keep their logs inside their data
+directories.
+
+The controller verifies the log path, `fsync` and full-page writes
+before and after the workload. The `disks` report covers client setup
+through drain. It includes filesystem activity on each device. A
+passing run needs both writes and completed flushes on each log disk.
+These counters describe guest I/O. All virtual disks still use one SSD.
+
+Use `--isolate-dispatch` to add a third virtual CPU to the client guest.
+The scheduler runs on CPU 2. Workers and the checkpoint writer retain
+CPUs 0 and 1. The client checks each thread at startup and again at
+drain. The host still schedules the virtual CPUs. Both controllers
+must use the same storage and scheduling options.
 
 The private Ethernet network uses a 9,000-byte MTU to carry large WAL
 transfers in fewer frames. The controller checks the data interface on

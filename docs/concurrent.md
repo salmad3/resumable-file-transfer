@@ -85,11 +85,13 @@ five-minute window.
 
 The following commands expect both repositories under the current
 directory. Adjust the two paths to match the checkouts. Allow room for
-eight guest disks and both backups. Check free space while the guests
-run. The per-cluster checks cannot reserve capacity on a shared volume.
+eight guest disks and both backups. Both controllers check for 32 GiB
+free before either boots, or 44 GiB with `--separate-wal` to cover
+four additional log disks. Monitor the shared volume throughout the run.
 
 ```sh
 lab="$HOME/shard-lab"
+image="$lab/template.qcow2"
 files="$PWD/resumable-file-transfer"
 peers="$PWD/peer-directory"
 
@@ -98,13 +100,13 @@ paired_trial() {
     printf 'Evidence directory %s\n' "$run"
     (
         cd "$files" || exit 1
-        python3 -B cluster/partition.py --image "$lab/template.qcow2" \
+        python3 -B cluster/partition.py --image "$image" \
             --firmware "$lab/efi.fd" --pair "$run" "$@"
     ) >"$run/files.json" 2>"$run/files.log" &
     left=$!
     (
         cd "$peers" || exit 1
-        python3 -B cluster/partition.py --image "$lab/template.qcow2" \
+        python3 -B cluster/partition.py --image "$image" \
             --firmware "$lab/efi.fd" --pair "$run" "$@"
     ) >"$run/peers.json" 2>"$run/peers.log" &
     right=$!

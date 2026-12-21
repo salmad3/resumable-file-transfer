@@ -1,17 +1,42 @@
-"""The packet switch must drop only the requested directions."""
+"""Check guest disk isolation and packet forwarding without booting QEMU."""
 
+import os
 import socket
+import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 if __package__:
-    from .guests import Fabric, clone_disk, disk_args, require_space
+    from .guests import (
+        PREPARE_WAL,
+        READ_STORAGE,
+        WAL_BYTES,
+        WAL_ROOT,
+        Fabric,
+        Guest,
+        clone_disk,
+        disk_args,
+        require_space,
+        storage_report,
+    )
 else:
-    from guests import Fabric, clone_disk, disk_args, require_space
+    from guests import (
+        PREPARE_WAL,
+        READ_STORAGE,
+        WAL_BYTES,
+        WAL_ROOT,
+        Fabric,
+        Guest,
+        clone_disk,
+        disk_args,
+        require_space,
+        storage_report,
+    )
 
 
 def packet(octet):
@@ -49,6 +74,123 @@ class HostCapacity(unittest.TestCase):
         usage.return_value.free -= 1
         with self.assertRaisesRegex(OSError, "host volume"):
             require_space("/tmp", 16)
+
+
+class WalStorage(unittest.TestCase):
+    counters = " ".join(map(str, range(1, 18)))
+    root = "/ vda1 vda ext4 rw,relatime " + counters
+    wal = WAL_ROOT + " vdc vdc ext4 rw,nodev,nosuid,noexec " + counters
+
+    def guest(self, name="b", raw=True):
+        with patch.object(Path, "mkdir"):
+            guest = Guest(Path("/lab"), name, 11, 1234)
+        guest.raw_disk = raw
+        return guest
+
+    def test_only_opted_in_raw_replicas_get_a_second_disk(self):
+        on = SimpleNamespace(separate_wal=True)
+        with patch("os.open") as create, patch("os.fdopen") as stream:
+            for name in ("a", "client"):
+                self.assertEqual(self.guest(name).wal_args(on), [])
+            self.assertEqual(self.guest(raw=False).wal_args(on), [])
+            self.assertEqual(self.guest().wal_args(SimpleNamespace()), [])
+            create.assert_not_called()
+            for name in ("b", "c"):
+                guest = self.guest(name)
+                args = " ".join(guest.wal_args(on))
+                create.assert_called_with(
+                    guest.path / "wal.raw",
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                    0o600,
+                )
+                stream.return_value.__enter__.return_value.truncate.assert_called_with(
+                    3 << 30
+                )
+                self.assertEqual(guest.wal_root, WAL_ROOT)
+                self.assertIn("format=raw,cache=none,discard=ignore", args)
+                self.assertIn("iothread=walio,serial=" + guest.wal_serial, args)
+                self.assertNotIn("no-flush", args)
+
+    def test_existing_disk_is_never_opened_for_writes(self):
+        guest = self.guest()
+        with (
+            patch("os.open", side_effect=FileExistsError),
+            self.assertRaises(FileExistsError),
+        ):
+            guest.wal_args(SimpleNamespace(separate_wal=True))
+        self.assertIsNone(guest.wal_root)
+
+    def test_counter_mapping_and_shared_root(self):
+        guest = self.guest()
+        with patch.object(guest, "run", return_value=self.root):
+            stats = guest.storage_stats()
+        self.assertIsNone(stats["wal"])
+        self.assertEqual(stats["root"]["device"], "/dev/vda1")
+        self.assertEqual(stats["root"]["disk"], "/dev/vda")
+        stats = storage_report(self.root + "\n" + self.wal, True)
+        self.assertEqual(stats["wal"]["disk"], "/dev/vdc")
+        keys = ("writes", "sectors_written", "write_ms", "flushes", "flush_ms")
+        self.assertEqual([stats["wal"][key] for key in keys], [5, 7, 8, 16, 17])
+
+    def test_out_of_order_volumes_fail(self):
+        with self.assertRaises(ValueError):
+            storage_report(self.wal + "\n" + self.root, True)
+
+    def test_missing_aliased_and_unsafe_wal_mounts_fail(self):
+        for row in (
+            "",
+            self.wal.replace("vdc", "vda"),
+            self.wal.replace("ext4", "tmpfs"),
+            self.wal.replace("rw", "ro"),
+            self.wal.replace("rw", "rw,discard"),
+            self.wal.replace("rw", "rw,barrier=0"),
+            self.wal.replace("rw", "rw,nobarrier"),
+            self.wal.removesuffix(" 17"),
+        ):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                storage_report(self.root + "\n" + row, True)
+
+    def test_unverified_guest_cannot_provision_storage(self):
+        guest = self.guest()
+        guest.wal_root = WAL_ROOT
+        with (
+            patch.object(guest, "off", return_value=False),
+            patch.object(guest, "run", side_effect=["", "", "wrong"]) as run,
+            self.assertRaisesRegex(RuntimeError, "identity"),
+        ):
+            guest.wait()
+        self.assertEqual(run.call_count, 3)
+
+    def test_early_storage_failure_aborts_guest_boot(self):
+        guest = self.guest()
+        guest.wal_root = WAL_ROOT
+        guest.reference = False
+        guest.data_mtu = 9000
+        links = '[{"address":"' + guest.mac + '","mtu":9000}]'
+        results = ["", "", guest.id, guest.ip + "/24", links, "", "boot", OSError]
+        with (
+            patch.object(guest, "off", return_value=False),
+            patch.object(guest, "run", side_effect=results) as run,
+            self.assertRaises(OSError),
+        ):
+            guest.wait()
+        run.assert_called_with(
+            f"sudo -n sh -eu -s -- {guest.wal_serial} {WAL_BYTES} {WAL_ROOT}",
+            PREPARE_WAL,
+            timeout=60,
+        )
+
+    def test_device_numbers_are_not_column_padded(self):
+        # Padded MAJ:MIN values cannot resolve under /sys/dev/block.
+        for script in (PREPARE_WAL, READ_STORAGE):
+            lookups = [line for line in script.splitlines() if "MAJ:MIN" in line]
+            self.assertTrue(lookups)
+            for line in lookups:
+                self.assertIn("findmnt -nro MAJ:MIN", line)
+
+    def test_guest_scripts_parse_without_execution(self):
+        for script in (PREPARE_WAL, READ_STORAGE):
+            subprocess.run(["sh", "-n"], input=script, text=True, check=True)
 
 
 class Forwarding(unittest.TestCase):

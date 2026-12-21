@@ -1,0 +1,127 @@
+"""Verify storage and dispatch evidence without starting a VM."""
+
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from hosts import DATA, Node
+from partition import exercise, isolated, storage_deltas, storage_snapshot
+
+
+def node(name="b", data=DATA):
+    guest = SimpleNamespace(
+        id="test",
+        ip="10.91.0.12",
+        proc=object(),
+        wal_root="/mnt/drill-wal",
+        raw_disk=True,
+        reference=False,
+    )
+    return Node(guest, name, data)
+
+
+class Isolation(unittest.TestCase):
+    def test_paired_disk_budget_precedes_guest_boot(self):
+        for separate, budget in [(False, 32), (True, 44)]:
+            pair = Mock()
+            pair.meet.side_effect = TimeoutError
+            options = SimpleNamespace(separate_wal=separate, pair=pair)
+            with (
+                patch("partition.require_space") as check,
+                self.assertRaises(TimeoutError),
+            ):
+                exercise(options, "/lab", None)
+            check.assert_called_once_with("/lab", budget)
+            pair.meet.assert_called_once_with("storage")
+
+    def test_only_the_initial_streaming_replicas_use_the_new_disk(self):
+        for name in ("b", "c"):
+            self.assertEqual(node(name).wal_directory(), "/mnt/drill-wal/log")
+            self.assertIsNone(node(name, DATA + "_restored").wal_directory())
+        self.assertIsNone(node("a").wal_directory())
+        self.assertIsNone(node("vault", DATA + "_archive").wal_directory())
+
+    def test_raw_volumes_use_sparse_segments(self):
+        b = node()
+        self.assertFalse(b.initialize_segments())
+        self.assertFalse(node("a").initialize_segments())
+        self.assertFalse(node("c", DATA + "_restored").initialize_segments())
+        b.guest.wal_root = None
+        self.assertFalse(b.initialize_segments())
+        b.guest.reference = True
+        self.assertTrue(b.initialize_segments())
+        b.guest.reference = False
+        b.guest.raw_disk = False
+        self.assertTrue(b.initialize_segments())
+
+    def test_mount_and_postgres_location_must_agree(self):
+        b = node()
+        b.query = Mock(return_value="on|on|fdatasync|off|off")
+        b.run = Mock(side_effect=["/mnt/drill-wal/log", "12000", "/mnt/drill-wal/log"])
+        b.guest.storage_stats = Mock(
+            return_value={"root": {"disk": "vda"}, "wal": {"disk": "vdb"}}
+        )
+        self.assertEqual(storage_snapshot(b, True)["wal_sync_method"], "fdatasync")
+        with self.assertRaises(RuntimeError):
+            storage_snapshot(b, False)
+        b.run.side_effect = None
+        b.run.return_value = DATA + "/pg_wal"
+        with self.assertRaises(RuntimeError):
+            storage_snapshot(b, True)
+        b.run.return_value = "/mnt/drill-wal/log"
+        for unsafe in (
+            "off|on|fdatasync|off|off",
+            "on|off|fdatasync|off|off",
+            "on|on|fdatasync|off|on",
+            "on|on|fdatasync|on|off",
+        ):
+            b.query.return_value = unsafe
+            with self.assertRaises(RuntimeError):
+                storage_snapshot(b, True)
+
+    def test_regressed_missing_or_idle_wal_device_fails_closed(self):
+        start = dict(
+            mount="/",
+            device="vda1",
+            disk="vda",
+            fstype="ext4",
+            writes=2,
+            sectors_written=100,
+            write_ms=20,
+            flushes=0,
+            flush_ms=0,
+        )
+        wal = start | dict(mount="/mnt/drill-wal", device="vdb", disk="vdb")
+        sample = {"root": start, "wal": wal}
+        end = wal | dict(writes=4, sectors_written=200, flushes=1)
+        delta = storage_deltas(sample, sample | {"wal": end})
+        self.assertEqual(delta["wal"]["sectors_written"], 100)
+        failed = storage_deltas(sample, sample, require_activity=False)
+        self.assertEqual(failed["wal"]["flushes"], 0)
+        for changed in (
+            None,
+            wal,
+            end | {"writes": 1},
+            end | {"device": "vdc"},
+            end | {"flushes": 0},
+            end | {"sectors_written": 100},
+            end | {"writes": 2},
+        ):
+            with self.assertRaises(RuntimeError):
+                storage_deltas(sample, sample | {"wal": changed})
+
+    def test_dispatch_isolation_requires_every_participant(self):
+        dispatch = dict(
+            scheduler=[2], workers=[0, 1], worker_count=16, checkpoint_writer=[0, 1]
+        )
+        self.assertTrue(isolated({"dispatch_affinity": dispatch}, 16, True))
+        self.assertFalse(isolated({}, 16, True))
+        for change in (
+            dict(worker_count=15),
+            dict(workers=[1]),
+            dict(checkpoint_writer=None),
+            dict(scheduler=[0, 1]),
+        ):
+            self.assertFalse(
+                isolated({"dispatch_affinity": dispatch | change}, 16, True)
+            )

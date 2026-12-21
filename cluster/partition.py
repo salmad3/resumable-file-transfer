@@ -22,7 +22,7 @@ from edge import proxy  # noqa: E402
 from fence import Refused, watch  # noqa: E402
 from guest_restore import RESTORED  # noqa: E402
 from guest_restore import run as recover  # noqa: E402
-from guests import Fabric, Guest, require_space  # noqa: E402
+from guests import WAL_CACHE, Fabric, Guest, require_space  # noqa: E402
 from hosts import Hosts, Node  # noqa: E402
 from lab import ENV, wait_for  # noqa: E402
 from observations import complete, observe, reverse  # noqa: E402
@@ -349,6 +349,8 @@ def measure(options, guest, writer, app):
         "--host 127.0.0.1 --port 9443 --ca-file server.crt --accounts accounts "
         f"--proxy-metrics 9111 --rate {options.rate} --seconds {options.seconds} --workers {options.workers}"
     )
+    if options.isolate_dispatch:
+        command += " --isolate-dispatch"
     folder = options.evidence
     with ExitStack() as resources:
         log = None
@@ -380,12 +382,70 @@ def measure(options, guest, writer, app):
         )
         if (
             result.returncode
+            or (
+                options.isolate_dispatch
+                and not isolated(report, options.workers, bool(folder))
+            )
             or not report["metrics_verified"]
             or report.get("timed_replies") != report["commands"]
             or (folder and not report["observations_verified"])
         ):
             report["passed"] = False
         return report, (start, end)
+
+
+def isolated(report, workers, recording):
+    return report.get("dispatch_affinity") == {
+        "scheduler": [2],
+        "workers": [0, 1],
+        "worker_count": workers,
+        "checkpoint_writer": [0, 1] if recording else None,
+    }
+
+
+def storage_snapshot(node, separate):
+    node.check_identity()
+    settings = node.check_storage()
+    stats = node.guest.storage_stats()
+    if separate != (stats["wal"] is not None) or separate != bool(node.wal_directory()):
+        raise RuntimeError("unexpected WAL mount")
+    if separate and stats["root"]["disk"] == stats["wal"]["disk"]:
+        raise RuntimeError("log and data share one virtual device")
+    if separate:
+        settings["wal_free_mib"] = (
+            int(node.run("df -Pk /mnt/drill-wal | awk 'END {print $4}'")) // 1024
+        )
+    return {**settings, **stats}
+
+
+def storage_deltas(before, after, *, require_activity=True):
+    # Device counts bracket the entire workload, including client setup
+    # and the drain barrier. They cover all I/O on each virtual disk.
+    result = {}
+    for name in ("root", "wal"):
+        a, b = before[name], after[name]
+        if a is None and b is None:
+            continue
+        if (
+            not a
+            or not b
+            or any(a[k] != b[k] for k in ("mount", "device", "disk", "fstype"))
+        ):
+            raise RuntimeError("guest disk changed during the workload")
+        counts = {
+            k: b[k] - a[k]
+            for k in ("writes", "sectors_written", "write_ms", "flushes", "flush_ms")
+        }
+        if min(counts.values()) < 0:
+            raise RuntimeError("guest disk counters regressed")
+        if (
+            name == "wal"
+            and require_activity
+            and not all(counts[k] for k in ("flushes", "writes", "sectors_written"))
+        ):
+            raise RuntimeError("missing dedicated WAL writes or flushes")
+        result[name] = counts
+    return result
 
 
 def available_mib(guests):
@@ -397,7 +457,11 @@ def available_mib(guests):
 
 
 def exercise(options, base, cleanup):
-    require_space(base, 16)
+    per_lab = 22 if options.separate_wal else 16
+    require_space(base, per_lab * (2 if options.pair else 1))
+    if options.pair:
+        # Both controllers check the shared volume before either boots.
+        options.pair.meet("storage")
     lan = Fabric()
     cleanup.callback(lan.close)
     vms = [
@@ -452,13 +516,14 @@ def exercise(options, base, cleanup):
     report = {
         "guests": len(vms),
         "guest_memory_mib": a.memory,
+        "client_vcpus": client.cpus,
         "replication_mtu": a.data_mtu,
         "guest_disk": "apfs-raw" if options.image.suffix == ".raw" else "qcow2",
         "ssh_cipher": "auto" if options.reference else "aes256-gcm@openssh.com",
         "wal_buffers": hosts.a.query("SHOW wal_buffers"),
         "wal_segment_size": hosts.a.query("SHOW wal_segment_size"),
-        "wal_init_zero": hosts.a.query("SHOW wal_init_zero"),
-        "wal_recycle": hosts.a.query("SHOW wal_recycle"),
+        "wal_init_zero": hosts.b.query("SHOW wal_init_zero"),
+        "wal_recycle": hosts.b.query("SHOW wal_recycle"),
         "wal_receiver_status_interval": hosts.b.query(
             "SHOW wal_receiver_status_interval"
         ),
@@ -481,10 +546,29 @@ def exercise(options, base, cleanup):
         ),
     }
     roster = population.prepare(app, private / "accounts")
+    report["separate_wal"] = options.separate_wal
+    if options.separate_wal:
+        report["wal_cache"] = WAL_CACHE
+    report["isolate_dispatch"] = options.isolate_dispatch
+    nodes = (hosts.b, hosts.c)
+    before = {node.name: storage_snapshot(node, options.separate_wal) for node in nodes}
     report["workload"] = workload(options, client, app, private, hosts.b)
+    report["disks"] = {}
+    for node in nodes:
+        start = before[node.name]
+        end = storage_snapshot(node, options.separate_wal)
+        report["disks"][node.name] = {
+            "before": start,
+            "after": end,
+            "delta": storage_deltas(
+                start, end, require_activity=report["workload"]["passed"]
+            ),
+        }
     lan.counters()
     if options.screen or not report["workload"]["passed"]:
         return report
+    if options.separate_wal:
+        require_space(base, 16)
     report["population"] = population.inventory(hosts.b, report["workload"], roster)
     assert a.off() and app.all_routed()
     progress("recovering from the backup on the client guest")
@@ -506,7 +590,9 @@ def pair_scenario(options):
     config = "reference" if options.reference else "tuned"
     disk = "raw" if options.image.suffix == ".raw" else "qcow2"
     mode = "screen" if options.screen else "sustained"
-    return f"guest-{fault}-{config}-{disk}-{mode}"
+    log = f"split-sparse-{WAL_CACHE}" if options.separate_wal else "shared"
+    cpu = "pinned" if options.isolate_dispatch else "shared"
+    return f"guest-{fault}-{config}-{disk}-{mode}-{log}-{cpu}"
 
 
 def main():
@@ -541,7 +627,19 @@ def main():
         action="store_true",
         help="restore the earlier memory, WAL, SSH, proxy and database pool settings",
     )
+    parser.add_argument(
+        "--separate-wal",
+        action="store_true",
+        help="give each streaming replica a separate virtual disk for WAL",
+    )
+    parser.add_argument(
+        "--isolate-dispatch",
+        action="store_true",
+        help="pin the guest scheduler and its workers to different virtual CPUs",
+    )
     options = parser.parse_args()
+    if options.separate_wal and (options.reference or options.image.suffix != ".raw"):
+        parser.error("use --separate-wal with a raw template and without --reference")
     if options.screen and (
         not options.pair or options.tenants != 50 or options.seconds != 10
     ):

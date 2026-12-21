@@ -47,6 +47,31 @@ class Evidence(unittest.TestCase):
                 self.assertFalse(report["passed"])
                 self.assertAlmostEqual(report["overlap_lower_bound_seconds"], 8.6)
 
+    def test_impossible_guest_times_preserve_both_failed_reports(self):
+        options = SimpleNamespace(tenants=50, seconds=10, rate=5, workers=16)
+        for elapsed in (0, 10):
+            folder = self.base / str(elapsed)
+            folder.mkdir()
+            a = Pair(folder, "transfer", scenario="guest")
+            b = Pair(folder, "directory", scenario="guest")
+
+            def client(seconds, end):
+                return {"elapsed_seconds": seconds, "ok": 50, "passed": True}, (0, end)
+
+            with ThreadPoolExecutor(2) as pool:
+                first = pool.submit(
+                    a.concurrent, options, lambda _, delay=elapsed: client(delay, 9)
+                )
+                second = pool.submit(b.concurrent, options, lambda _: client(10, 11))
+                for job in (first, second):
+                    report = job.result(timeout=3)
+                    self.assertFalse(report["passed"])
+                    self.assertEqual(report["ok"], 50)
+                    self.assertEqual(
+                        report["pair_error"], "invalid client timing envelope"
+                    )
+                    self.assertNotIn("overlap_lower_bound_seconds", report)
+
     def test_failed_drain_retains_measurements_and_blocks_restore(self):
         pair = Pair(self.base, "transfer", scenario="ingress")
         options = SimpleNamespace(tenants=50, seconds=10, rate=5, workers=16)
@@ -78,14 +103,18 @@ class Evidence(unittest.TestCase):
                     reference=reference,
                     screen=screen,
                     image=Path(image),
+                    separate_wal=separate,
+                    isolate_dispatch=isolate,
                 )
             )
             for power_loss in (False, True)
             for reference in (False, True)
             for screen in (False, True)
             for image in ("disk.raw", "disk.qcow2")
+            for separate in (False, True)
+            for isolate in (False, True)
         }
-        self.assertEqual(len(names), 16)
+        self.assertEqual(len(names), 64)
         self.assertTrue(names.isdisjoint({"ingress", "writer"}))
 
     def test_stale_marker(self):
