@@ -1,0 +1,271 @@
+# Replication waits at 40 workflows per second
+
+Each service sustained 40 workflows per second for five minutes in
+one paired trial. The next five readiness checks expired before a
+repeat could start. Three consecutive passes remain unverified.
+
+The passing trial kept PostgreSQL's 4 ms commit delay and disabled
+ext4 batching on the two log disks in each service. Only that trial
+had no observed writes from other PostgreSQL processes on the Mac.
+We cannot tell how much the filesystem setting helped.
+
+## What counted as a pass
+
+Each client scheduled 12,000 workflows for 10,000 tenants over
+300 seconds. Both services had to finish every workflow, overlap for
+at least 270 seconds and recover both datasets from backups. Each
+client kept 16 workers and a limit of 32 outstanding workflows. A
+start more than 50 ms late counted as a miss. Each command had five
+seconds. Each workflow had 15 seconds from its scheduled start.
+
+In each timed run, both controllers stopped their original writers
+before timed traffic.
+The [test during writer loss](under-load.md#abrupt-writer-loss-during-traffic)
+covers a different interval. For each command the client opened a
+fresh TLS connection. C, Go and Rust all required synchronous
+replay with `remote_apply`.
+PostgreSQL retained full-page writes and `fsync`.
+The virtual log disks kept write barriers enabled.
+
+## Paired trials
+
+The [measurements](../bench/replication-waits.json) include every launch.
+Files and Directory count verified workflows. Missed counts
+both full queues and late starts. Errors count failures after the
+client admitted a workflow. The load column gives the median of the
+file controller's one-minute host load readings on this 14-core Mac.
+
+| Run | Commit delay | ext4 batching | Load | Files | Directory | Missed | Errors | Pair |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| d4000-1 | 4 ms | Default | 20.64 | 11,304 | 11,518 | 1,175 | 3 | Fail |
+| d8000-1 | 8 ms | Default | 12.62 | 11,181 | 11,316 | 1,503 | 0 | Fail |
+| d0-1 | 0 ms | Default | — | — | — | — | — | Fail (setup) |
+| d0-2 | 0 ms | Default | 14.06 | 11,444 | 11,471 | 1,085 | 0 | Fail |
+| ext4-1 | 4 ms | Off | 8.96 | 12,000 | 12,000 | 0 | 0 | Pass |
+
+The first 4 ms trial had 1,133 full queues, 42 late starts and
+three empty file replies. Two file probe samples and one route
+sample also failed. The errors and failed observations count
+separately. All 1,503 misses at 8 ms and
+1,085 misses at zero delay came from full queues. In `d0-1` the
+directory failed to seed its standby before traffic. The original
+error did not preserve the cause. The controller now reports a
+bounded reason without logging connection details.
+
+One readiness check expired before the first launch. Five more
+expired before we could repeat `ext4-1`. Those five six-minute
+checks recorded 150 samples. Host load exceeded 14 in 144 samples,
+and compression reached 1 GiB in 57. These counts overlap. Only
+three samples were clear and none were consecutive. The controllers
+started no guests during these checks.
+
+## Recovery after a full load
+
+A successful pair verified 96,600 file commands and 132,000 directory
+commands, evenly divided among C, Go and Rust. After restoration,
+the file service checked 12,000 digests covering 943,934,400 bytes.
+The directory matched 10,000 tenant generations and found no restored
+fleet leases. The table gives the minimum confirmed overlap and
+maximum start lateness. Workflow latency includes time in the queue.
+
+| Run | Overlap | Service | Maximum delay | Workflow p95 | Mean writer sync | Host write windows |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| ext4-1 | 299.594 s | Files | 25.99 ms | 105.59 ms | 0.638 ms | 0 of 59 |
+| ext4-1 | 299.594 s | Directory | 23.36 ms | 103.72 ms | 0.277 ms | 0 of 59 |
+
+## Where progress slowed
+
+The [previous trial](isolation.md#why-the-clients-missed-11199-starts)
+lost 11,199 starts. Both clients were already at their 32-workflow
+limit on every miss. The new recordings follow a write from the
+promoted writer to the standby.
+
+In the first 4 ms trial the file writer had sessions waiting for
+synchronous replication in 178 of 300 samples. In 138 of those 178,
+the standby had reported writing more data than it had confirmed
+flushing. Only 11 showed a gap at replay alone. The directory had
+the same pattern.
+
+| During the first 4 ms trial | Files | Directory |
+| --- | ---: | ---: |
+| Writer samples with a replication wait | 178 | 117 |
+| Of those, write ahead of flush | 138 | 84 |
+| Of those, replay alone behind | 11 | 1 |
+| Standby receiver in `WalSync` out of 300 samples | 128 | 93 |
+| Replay process in `RecoveryWalStream` out of 300 samples | 291 | 300 |
+
+The standby reports its own processes on a separate sampling
+schedule. The evidence points to delays before the
+writer gets flush confirmation. It cannot assign a duration to
+network transit, storage or the standby's reply.
+
+## What else was writing to disk
+
+All eight guests used the same SSD on a 36 GB M3 Max Mac. Other
+PostgreSQL processes also ran directly on macOS. In the first 4 ms
+trial, both virtual log disks slowed down in the same five-second
+windows as those host writes. Any positive increase in the
+observed write counter qualified.
+
+| Service | Host writes observed | Windows | Writer flush | Standby flush | PostgreSQL sync | Sessions waiting |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Files | Yes | 49 | 2.667 ms | 2.299 ms | 7.694 ms | 4.2 |
+| Files | No | 10 | 0.082 ms | 0.076 ms | 0.893 ms | 0.4 |
+| Directory | Yes | 49 | 2.456 ms | 3.105 ms | 3.035 ms | 2.0 |
+| Directory | No | 10 | 0.090 ms | 0.075 ms | 0.328 ms | 0.1 |
+
+Each cell gives the median of the window averages. PostgreSQL sync
+time comes from the writer's WAL statistics. Sessions waiting counts
+the service sessions in `SyncRep`. A guest block flush can cover
+several writes. The timings measure different operations and cannot
+be added.
+
+Across the three completed trials with default ext4 settings, the
+clients missed 3,763 starts. The windows with observed host writes
+accounted for 3,507 misses in 43,998 scheduled starts. The windows
+with no observed writes had zero misses in 26,800 starts. The
+first and last partial windows contained the remaining 1,202
+starts. The clients missed 181 at the start of the 8 ms trial and
+75 at the end of the 4 ms trial. All counted toward the result.
+
+The miss rate did not rise steadily with write volume. At a cutoff
+of 5 MB/s, the higher group missed 1,458 of 33,598 starts (4.3%).
+The lower group missed 2,049 of 37,200 (5.5%). Guest flush times
+tracked the misses more closely. For files, the median standby flush was 2.73 ms
+in windows with misses and 1.88 ms in windows with host writes
+but no misses. For the directory those times were 3.76 and 2.93 ms.
+
+The host sampler read cumulative write counters from accessible
+processes at both ends of each window. It could miss short-lived
+processes and processes it lacked permission to inspect. We aligned
+complete windows to the nearest one-second client checkpoints
+within a second of each boundary. Adjacent windows share a workload.
+CPU load, memory pressure and disk activity can change together.
+These comparisons cannot isolate the effect of any one process or
+filesystem setting.
+
+## When all three file routes went down
+
+At 298.93 seconds after the file controller launched the client in
+`d4000-1`, the router reported all three backends down. Each backend's
+probe timeout counter had increased by one. The replication sample
+at that point showed no sessions waiting. A second earlier, six
+sessions had been waiting and the reported replay gap was 883,856
+bytes.
+
+The client counted three empty replies between seconds 298 and 299.
+At the end of the schedule, all 32 workflow slots were
+still occupied. The last workflow finished at 303.63 seconds. During
+that drain, one sample showed 17 sessions waiting for replication.
+The directory also filled its queue. Its monitors recorded no
+failed probes or route changes.
+
+The service guard in [the schema](../cluster/schema.sql) can refuse a
+request if three sessions are waiting for synchronous replication
+and their queries started over two seconds ago. That age includes
+other work. A tenant lock can consume part of the two seconds
+before the replication wait begins. In that file run the oldest
+waiting query we sampled was 1.22 seconds old during arrivals
+and 1.69 seconds during drain. The longest file command took
+2.33 seconds including client and network time. The client
+recorded no explicit `ERR IO` replies. The samples cannot tell us
+which component closed those three connections.
+
+The pilot `d4000-1` used a case-sensitive filter that missed
+writer I/O events such as `WalSync`. Its writer I/O waiter count
+is missing in the summary. The standby event and writer timing
+counters came from separate queries. Later trials used a
+case-insensitive filter.
+
+## Reading the traces
+
+The writer records service sessions waiting for synchronous replication,
+log I/O, lightweight locks on the write-ahead log (WAL) and other locks.
+Each count describes a snapshot. A long query might have spent only
+part of its lifetime in a replication wait.
+
+The [writer's replication view](https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-REPLICATION-VIEW)
+reports the last position sent and the last three positions reported
+by the standby. A gap between write and flush means the writer has
+heard about more written data than flushed data. The reply itself
+takes time to arrive. Use the standby trace to check what the receiver
+was doing.
+
+| Recording | What to compare |
+| --- | --- |
+| `replication.jsonl` | Sent, written, flushed and replayed positions, waiter counts and cumulative WAL timing |
+| `disk-receiver.jsonl` | Standby progress between samples and the receiver and replay processes' wait events |
+| `disk-b.jsonl`, `disk-c.jsonl` | Separate root and WAL write and flush counters on writer B and standby C |
+| `probes.jsonl` | Authenticated operations outside the client queues |
+| `client.log` | Outstanding workflows, missed starts and failures after admission |
+
+Compare each standby position with its own previous value. The
+receiver and replay process can advance between reads within a row.
+For each disk, divide the increase in flush milliseconds by the
+number of completed flushes in the interval. An interval with no
+flushes has no average. These guest counters include virtual device
+and scheduling costs. They cannot establish persistence during a
+physical power failure.
+
+The controller uses its monotonic clock for all sample series and
+both ends of each client invocation. Subtract the client duration
+from the controller's end time to bound the latest possible start.
+The earliest is the invocation time. Our analysis uses the midpoint,
+assuming that the clocks run at the same rate. Bins near an interval
+boundary can differ by a sample.
+
+## Repeat the comparison
+
+Build both services. Follow the [guest setup](hosts.md#choose-a-disk-and-guest-configuration)
+to prepare a raw image and define [`paired_trial`](concurrent.md#compare-arrival-rates)
+in the same shell. Keep the other service's checkout at the matching
+revision. Each launch creates a new evidence directory. In these trials
+the directory controller started four seconds after the file controller.
+To reproduce that offset, insert `sleep 4` just after `left=$!` in
+`paired_trial`. The two clients still wait for each other at the
+workload barrier. The host process sampler ran separately. The commands
+below repeat the workload and record the guest and client traces.
+
+```sh
+image="$lab/template.raw"
+run_pair() {
+    python3 -B "$files/cluster/host_readiness.py" || return 1
+    paired_trial --power-loss --separate-wal --isolate-dispatch \
+        --tenants 10000 --rate 40 --seconds 300 --workers 16 "$@" || return 1
+    python3 - "$run" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+for name in ("transfer", "directory"):
+    path = Path(sys.argv[1]) / name / "result.json"
+    report = json.loads(path.read_text())
+    work = report["workload"]
+    if not (report["pair_completed"] and work["passed"] and work["ok"] == 12000):
+        sys.exit(f"{name} failed")
+    if set(work["observations"]) != {"probes", "replication", "routes", "host"}:
+        sys.exit(f"{name} missing service observations")
+    if set(work["disk_samples"]) != {"b", "c", "receiver"}:
+        sys.exit(f"{name} missing storage observations")
+    for row in [*work["observations"].values(), *work["disk_samples"].values()]:
+        if row["errors"] or row["samples"] < 299 or not 0 <= row["max_gap_s"] <= 2.5:
+            sys.exit(f"{name} incomplete observations")
+PYTHON
+}
+
+repeat_pairs() {
+    for trial in 1 2 3; do
+        printf 'Pair %s of 3\n' "$trial"
+        run_pair --commit-delay-us 4000 --no-ext4-batching || return 1
+    done
+}
+repeat_pairs
+```
+
+Use `run_pair --commit-delay-us 4000` for the default ext4 comparison.
+Change only the delay to test 0 or 8,000 microseconds. Retain every
+attempt. If [preflight](isolation.md#repeat-the-test) expires, no guest
+has launched. Once a launch starts, a setup failure, an interrupted
+run or a missing restore prevents a pass. A passing pair requires both
+controllers to exit successfully and both reports to show
+`pair_completed`.

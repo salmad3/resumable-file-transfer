@@ -3,8 +3,9 @@
 Both services met every requirement in one of 11 complete paired
 trials. In the final run the clients missed 2,373 of 24,000 starts.
 Full queues accounted for 2,371 misses and late scheduling for two.
-All 21,627 admitted workflows succeeded. The pair has yet to sustain
-40 workflows per second per service reliably on this Mac.
+All 21,627 admitted workflows succeeded. The [follow-up trials](replication-waits.md)
+track progress on both sides of replication and compare flush times
+with other writes on the Mac.
 
 ## Why the clients missed 11,199 starts
 

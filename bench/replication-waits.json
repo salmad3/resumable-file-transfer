@@ -1,0 +1,1289 @@
+{
+  "environment": "Apple M3 Max, 36 GB, one SSD, eight Linux guests at launch",
+  "scope": "Simultaneous traffic after promotion",
+  "requirements_per_service": {
+    "tenants": 10000,
+    "workers": 16,
+    "scheduled": 12000,
+    "seconds": 300,
+    "rate": 40,
+    "max_outstanding": 32,
+    "arrival_limit_ms": 50,
+    "minimum_overlap_seconds": 270,
+    "maximum_observation_gap_s": 2.5,
+    "commit": "remote_apply"
+  },
+  "expired_preflights": 6,
+  "runs": {
+    "d4000-1": {
+      "complete": true,
+      "controller_exit": 1,
+      "pair_completed": false,
+      "commit_delay_us": 4000,
+      "ext4_batching": true,
+      "overlap_lower_bound_seconds": 296.088384,
+      "transfer": {
+        "workload_passed": false,
+        "verified": 11304,
+        "verified_tenants": 9791,
+        "failures": {
+          "queue_full": 670,
+          "scheduler_late": 23,
+          "transport_or_io": 3
+        },
+        "missed": 693,
+        "commands": 91014,
+        "routed": {
+          "c": 30330,
+          "go": 30349,
+          "rust": 30332
+        },
+        "max_arrival_delay_ms": 292.039,
+        "p95_worker_start_ms": 416.772,
+        "p95_workflow_ms": 900.508,
+        "writer_sync_ms": 5.3087,
+        "writer_syncs": 24249,
+        "full_buffers": 0,
+        "max_gap_s": 1.0903,
+        "observation_errors": 3,
+        "restore": null,
+        "io_causes": {
+          "empty_reply": 3
+        },
+        "failed_steps": {
+          "download": 1,
+          "foreign_abort": 1,
+          "foreign_read": 1
+        },
+        "writer_wait_filter": "pilot-case-sensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 178,
+          "oldest_waiting_query_ms": 1216.904,
+          "sender_gaps": {
+            "sent_write": 53,
+            "write_flush": 138,
+            "flush_replay": 60,
+            "only_replay_unreported": 11,
+            "in_sync": 17
+          },
+          "sessions": {
+            "waiting": 3.5167,
+            "wal_io_waiters": null,
+            "wal_lwlock_waiters": 3.26,
+            "lock_waiters": 0.82
+          },
+          "wal_sync_ms": 5.2091,
+          "wal_sync": 24208,
+          "wal_mib": 1129.3294,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 1180.555,
+            "flushed": 1180.555,
+            "replayed": 1180.555
+          },
+          "receiver_wait": {
+            "WalReceiverMain": 167,
+            "WalSync": 128,
+            "none": 5
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 291,
+            "WalRead": 1,
+            "DataFileRead": 8
+          }
+        },
+        "alignment_half_width_s": 0.117844,
+        "mean_log_flush_ms": {
+          "writer": 1.7915,
+          "standby": 1.4721
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 49,
+            "bins_with_checkpoints": 49,
+            "scheduled": 9800,
+            "missed": 654,
+            "median_standby_ms": 2.2989,
+            "median_writer_ms": 2.6672,
+            "median_writer_sync_ms": 7.6944,
+            "median_sync_waiters": 4.2
+          },
+          "at_or_below_MB_s": {
+            "bins": 10,
+            "bins_with_checkpoints": 10,
+            "scheduled": 2000,
+            "missed": 0,
+            "median_standby_ms": 0.0763,
+            "median_writer_ms": 0.0818,
+            "median_writer_sync_ms": 0.8929,
+            "median_sync_waiters": 0.4
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 161,
+            "missed": 0
+          },
+          {
+            "reason": "trailing boundary",
+            "scheduled": 39,
+            "missed": 39
+          }
+        ],
+        "max_step_ms": 2330.206,
+        "including_drain_max_query_age_ms": 1691.06,
+        "end_of_run": {
+          "writer": [
+            {
+              "at_s": 295.9246,
+              "waiting": 3,
+              "query_age_ms": 458.146,
+              "reported_lag_bytes": 631584
+            },
+            {
+              "at_s": 296.9233,
+              "waiting": 2,
+              "query_age_ms": 360.565,
+              "reported_lag_bytes": 452952
+            },
+            {
+              "at_s": 297.9244,
+              "waiting": 6,
+              "query_age_ms": 1216.904,
+              "reported_lag_bytes": 883856
+            },
+            {
+              "at_s": 298.9253,
+              "waiting": 0,
+              "query_age_ms": null,
+              "reported_lag_bytes": 0
+            },
+            {
+              "at_s": 299.9235,
+              "waiting": 0,
+              "query_age_ms": null,
+              "reported_lag_bytes": 0
+            },
+            {
+              "at_s": 300.9231,
+              "waiting": 17,
+              "query_age_ms": 1349.494,
+              "reported_lag_bytes": 1814976
+            },
+            {
+              "at_s": 301.9258,
+              "waiting": 8,
+              "query_age_ms": 1691.06,
+              "reported_lag_bytes": 1290712
+            },
+            {
+              "at_s": 302.9237,
+              "waiting": 0,
+              "query_age_ms": null,
+              "reported_lag_bytes": 0
+            },
+            {
+              "at_s": 303.8698,
+              "waiting": 0,
+              "query_age_ms": null,
+              "reported_lag_bytes": 0
+            }
+          ],
+          "route_errors": [
+            {
+              "at_s": 298.9254,
+              "backends": {
+                "c": 0,
+                "go": 0,
+                "rust": 0
+              }
+            }
+          ],
+          "probe_timeout_increases": [
+            {
+              "by_s": 298.9255,
+              "new_timeouts": {
+                "c": 1,
+                "go": 1,
+                "rust": 1
+              }
+            },
+            {
+              "by_s": 301.9259,
+              "new_timeouts": {
+                "c": 1,
+                "go": 1,
+                "rust": 1
+              }
+            }
+          ],
+          "checkpoints": [
+            {
+              "elapsed_seconds": 295.001542,
+              "scheduled": 11801,
+              "dropped": 509,
+              "pending": 32,
+              "failures": {
+                "queue_full": 486,
+                "scheduler_late": 23
+              }
+            },
+            {
+              "elapsed_seconds": 296.001285,
+              "scheduled": 11841,
+              "dropped": 548,
+              "pending": 32,
+              "failures": {
+                "queue_full": 525,
+                "scheduler_late": 23
+              }
+            },
+            {
+              "elapsed_seconds": 297.004552,
+              "scheduled": 11881,
+              "dropped": 583,
+              "pending": 32,
+              "failures": {
+                "queue_full": 560,
+                "scheduler_late": 23
+              }
+            },
+            {
+              "elapsed_seconds": 298.002106,
+              "scheduled": 11921,
+              "dropped": 622,
+              "pending": 32,
+              "failures": {
+                "queue_full": 599,
+                "scheduler_late": 23
+              }
+            },
+            {
+              "elapsed_seconds": 299.000653,
+              "scheduled": 11961,
+              "dropped": 654,
+              "pending": 32,
+              "failures": {
+                "queue_full": 631,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            },
+            {
+              "elapsed_seconds": 300.003216,
+              "scheduled": 12000,
+              "dropped": 693,
+              "pending": 32,
+              "failures": {
+                "queue_full": 670,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            },
+            {
+              "elapsed_seconds": 301.000352,
+              "scheduled": 12000,
+              "dropped": 693,
+              "pending": 31,
+              "failures": {
+                "queue_full": 670,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            },
+            {
+              "elapsed_seconds": 302.000266,
+              "scheduled": 12000,
+              "dropped": 693,
+              "pending": 30,
+              "failures": {
+                "queue_full": 670,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            },
+            {
+              "elapsed_seconds": 303.000649,
+              "scheduled": 12000,
+              "dropped": 693,
+              "pending": 15,
+              "failures": {
+                "queue_full": 670,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            },
+            {
+              "elapsed_seconds": 303.625944,
+              "scheduled": 12000,
+              "dropped": 693,
+              "pending": 0,
+              "failures": {
+                "queue_full": 670,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            },
+            {
+              "elapsed_seconds": 303.706594,
+              "scheduled": 12000,
+              "dropped": 693,
+              "pending": 0,
+              "failures": {
+                "queue_full": 670,
+                "scheduler_late": 23,
+                "transport_or_io": 3
+              }
+            }
+          ]
+        },
+        "median_host_load": 20.636
+      },
+      "directory": {
+        "workload_passed": false,
+        "verified": 11518,
+        "verified_tenants": 9903,
+        "failures": {
+          "queue_full": 463,
+          "scheduler_late": 19
+        },
+        "missed": 482,
+        "commands": 126698,
+        "routed": {
+          "c": 42233,
+          "go": 42232,
+          "rust": 42233
+        },
+        "max_arrival_delay_ms": 311.472,
+        "p95_worker_start_ms": 266.895,
+        "p95_workflow_ms": 686.295,
+        "writer_sync_ms": 2.3469,
+        "writer_syncs": 27765,
+        "full_buffers": 0,
+        "max_gap_s": 1.0665,
+        "observation_errors": 0,
+        "restore": null,
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "pilot-case-sensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 117,
+          "oldest_waiting_query_ms": 582.793,
+          "sender_gaps": {
+            "sent_write": 16,
+            "write_flush": 84,
+            "flush_replay": 7,
+            "only_replay_unreported": 1,
+            "in_sync": 26
+          },
+          "sessions": {
+            "waiting": 2.02,
+            "wal_io_waiters": null,
+            "wal_lwlock_waiters": 2.34,
+            "lock_waiters": 0.2133
+          },
+          "wal_sync_ms": 2.3212,
+          "wal_sync": 27738,
+          "wal_mib": 21.2981,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 21.7743,
+            "flushed": 21.7743,
+            "replayed": 21.7743
+          },
+          "receiver_wait": {
+            "WalReceiverMain": 205,
+            "WalSync": 93,
+            "none": 2
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 300
+          }
+        },
+        "alignment_half_width_s": 0.135369,
+        "mean_log_flush_ms": {
+          "writer": 1.7168,
+          "standby": 2.1362
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 49,
+            "bins_with_checkpoints": 49,
+            "scheduled": 9800,
+            "missed": 446,
+            "median_standby_ms": 3.1049,
+            "median_writer_ms": 2.4557,
+            "median_writer_sync_ms": 3.0349,
+            "median_sync_waiters": 2.0
+          },
+          "at_or_below_MB_s": {
+            "bins": 10,
+            "bins_with_checkpoints": 10,
+            "scheduled": 2000,
+            "missed": 0,
+            "median_standby_ms": 0.0748,
+            "median_writer_ms": 0.0902,
+            "median_writer_sync_ms": 0.3277,
+            "median_sync_waiters": 0.1
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 161,
+            "missed": 0
+          },
+          {
+            "reason": "trailing boundary",
+            "scheduled": 39,
+            "missed": 36
+          }
+        ],
+        "max_step_ms": 1339.509,
+        "including_drain_max_query_age_ms": 582.793,
+        "median_host_load": 20.636
+      }
+    },
+    "d8000-1": {
+      "complete": true,
+      "controller_exit": 1,
+      "pair_completed": false,
+      "commit_delay_us": 8000,
+      "ext4_batching": true,
+      "overlap_lower_bound_seconds": 299.539359,
+      "transfer": {
+        "workload_passed": false,
+        "verified": 11181,
+        "verified_tenants": 9442,
+        "failures": {
+          "queue_full": 819
+        },
+        "missed": 819,
+        "commands": 90006,
+        "routed": {
+          "c": 30002,
+          "go": 30002,
+          "rust": 30002
+        },
+        "max_arrival_delay_ms": 9.802,
+        "p95_worker_start_ms": 499.158,
+        "p95_workflow_ms": 1041.41,
+        "writer_sync_ms": 5.8375,
+        "writer_syncs": 17234,
+        "full_buffers": 0,
+        "max_gap_s": 1.005,
+        "observation_errors": 0,
+        "restore": null,
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "case-insensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 146,
+          "oldest_waiting_query_ms": 812.206,
+          "sender_gaps": {
+            "sent_write": 41,
+            "write_flush": 112,
+            "flush_replay": 38,
+            "only_replay_unreported": 9,
+            "in_sync": 14
+          },
+          "sessions": {
+            "waiting": 3.2467,
+            "wal_io_waiters": 0.3267,
+            "wal_lwlock_waiters": 2.8967,
+            "lock_waiters": 0.91
+          },
+          "wal_sync_ms": 5.8416,
+          "wal_sync": 17220,
+          "wal_mib": 1115.9809,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 1234.6886,
+            "flushed": 1234.9386,
+            "replayed": 1234.9395
+          },
+          "receiver_wait": {
+            "WalSync": 113,
+            "WalReceiverMain": 184,
+            "none": 3
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 290,
+            "DataFileExtend": 1,
+            "ControlFileSyncUpdate": 3,
+            "DataFileRead": 4,
+            "DataFilePrefetch": 1,
+            "none": 1
+          }
+        },
+        "alignment_half_width_s": 0.118972,
+        "mean_log_flush_ms": {
+          "writer": 1.8574,
+          "standby": 1.5313
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 50,
+            "bins_with_checkpoints": 50,
+            "scheduled": 9999,
+            "missed": 726,
+            "median_standby_ms": 1.8754,
+            "median_writer_ms": 2.4755,
+            "median_writer_sync_ms": 7.8339,
+            "median_sync_waiters": 3.4
+          },
+          "at_or_below_MB_s": {
+            "bins": 9,
+            "bins_with_checkpoints": 9,
+            "scheduled": 1800,
+            "missed": 0,
+            "median_standby_ms": 0.0791,
+            "median_writer_ms": 0.0814,
+            "median_writer_sync_ms": 0.9958,
+            "median_sync_waiters": 0.0
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 201,
+            "missed": 93
+          }
+        ],
+        "max_step_ms": 1276.566,
+        "including_drain_max_query_age_ms": 812.206,
+        "median_host_load": 12.623
+      },
+      "directory": {
+        "workload_passed": false,
+        "verified": 11316,
+        "verified_tenants": 9566,
+        "failures": {
+          "queue_full": 684
+        },
+        "missed": 684,
+        "commands": 124476,
+        "routed": {
+          "c": 41492,
+          "go": 41492,
+          "rust": 41492
+        },
+        "max_arrival_delay_ms": 18.594,
+        "p95_worker_start_ms": 435.971,
+        "p95_workflow_ms": 937.519,
+        "writer_sync_ms": 2.4108,
+        "writer_syncs": 19341,
+        "full_buffers": 0,
+        "max_gap_s": 1.005,
+        "observation_errors": 0,
+        "restore": null,
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "case-insensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 113,
+          "oldest_waiting_query_ms": 146.237,
+          "sender_gaps": {
+            "sent_write": 9,
+            "write_flush": 75,
+            "flush_replay": 5,
+            "only_replay_unreported": 2,
+            "in_sync": 31
+          },
+          "sessions": {
+            "waiting": 2.48,
+            "wal_io_waiters": 0.16,
+            "wal_lwlock_waiters": 2.6933,
+            "lock_waiters": 0.3033
+          },
+          "wal_sync_ms": 2.4137,
+          "wal_sync": 19310,
+          "wal_mib": 21.6366,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 22.2391,
+            "flushed": 22.2396,
+            "replayed": 22.2396
+          },
+          "receiver_wait": {
+            "WalSync": 72,
+            "WalReceiverMain": 227,
+            "none": 1
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 299,
+            "none": 1
+          }
+        },
+        "alignment_half_width_s": 0.129022,
+        "mean_log_flush_ms": {
+          "writer": 1.8976,
+          "standby": 2.1901
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 50,
+            "bins_with_checkpoints": 50,
+            "scheduled": 9999,
+            "missed": 596,
+            "median_standby_ms": 2.8845,
+            "median_writer_ms": 2.6416,
+            "median_writer_sync_ms": 3.1591,
+            "median_sync_waiters": 2.8
+          },
+          "at_or_below_MB_s": {
+            "bins": 9,
+            "bins_with_checkpoints": 9,
+            "scheduled": 1800,
+            "missed": 0,
+            "median_standby_ms": 0.0855,
+            "median_writer_ms": 0.1053,
+            "median_writer_sync_ms": 0.3908,
+            "median_sync_waiters": 0.8
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 201,
+            "missed": 88
+          }
+        ],
+        "max_step_ms": 848.364,
+        "including_drain_max_query_age_ms": 146.237,
+        "median_host_load": 12.623
+      }
+    },
+    "d0-1": {
+      "complete": false,
+      "controller_exit": 1,
+      "pair_completed": false
+    },
+    "d0-2": {
+      "complete": true,
+      "controller_exit": 1,
+      "pair_completed": false,
+      "commit_delay_us": 0,
+      "ext4_batching": true,
+      "overlap_lower_bound_seconds": 299.67807,
+      "transfer": {
+        "workload_passed": false,
+        "verified": 11444,
+        "verified_tenants": 10000,
+        "failures": {
+          "queue_full": 556
+        },
+        "missed": 556,
+        "commands": 92123,
+        "routed": {
+          "c": 30707,
+          "go": 30708,
+          "rust": 30708
+        },
+        "max_arrival_delay_ms": 9.809,
+        "p95_worker_start_ms": 64.076,
+        "p95_workflow_ms": 465.864,
+        "writer_sync_ms": 0.7288,
+        "writer_syncs": 87463,
+        "full_buffers": 0,
+        "max_gap_s": 1.0099,
+        "observation_errors": 0,
+        "restore": null,
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "case-insensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 129,
+          "oldest_waiting_query_ms": 152.45,
+          "sender_gaps": {
+            "sent_write": 22,
+            "write_flush": 64,
+            "flush_replay": 18,
+            "only_replay_unreported": 9,
+            "in_sync": 47
+          },
+          "sessions": {
+            "waiting": 0.9133,
+            "wal_io_waiters": 0.1933,
+            "wal_lwlock_waiters": 0.34,
+            "lock_waiters": 0.0967
+          },
+          "wal_sync_ms": 0.7288,
+          "wal_sync": 87463,
+          "wal_mib": 1141.6231,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 1188.5368,
+            "flushed": 1188.5369,
+            "replayed": 1188.5369
+          },
+          "receiver_wait": {
+            "WalSync": 65,
+            "WalReceiverMain": 234,
+            "none": 1
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 295,
+            "ControlFileSyncUpdate": 1,
+            "none": 3,
+            "DataFileRead": 1
+          }
+        },
+        "alignment_half_width_s": 0.103911,
+        "mean_log_flush_ms": {
+          "writer": 0.2637,
+          "standby": 0.2437
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 11,
+            "bins_with_checkpoints": 11,
+            "scheduled": 2200,
+            "missed": 556,
+            "median_standby_ms": 2.2984,
+            "median_writer_ms": 2.6985,
+            "median_writer_sync_ms": 3.105,
+            "median_sync_waiters": 2.0
+          },
+          "at_or_below_MB_s": {
+            "bins": 48,
+            "bins_with_checkpoints": 48,
+            "scheduled": 9600,
+            "missed": 0,
+            "median_standby_ms": 0.0723,
+            "median_writer_ms": 0.0784,
+            "median_writer_sync_ms": 0.4313,
+            "median_sync_waiters": 0.4
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 41,
+            "missed": 0
+          },
+          {
+            "reason": "trailing boundary",
+            "scheduled": 159,
+            "missed": 0
+          }
+        ],
+        "max_step_ms": 673.624,
+        "including_drain_max_query_age_ms": 152.45,
+        "median_host_load": 14.063
+      },
+      "directory": {
+        "workload_passed": false,
+        "verified": 11471,
+        "verified_tenants": 10000,
+        "failures": {
+          "queue_full": 529
+        },
+        "missed": 529,
+        "commands": 126181,
+        "routed": {
+          "c": 42060,
+          "go": 42060,
+          "rust": 42061
+        },
+        "max_arrival_delay_ms": 9.815,
+        "p95_worker_start_ms": 29.713,
+        "p95_workflow_ms": 441.04,
+        "writer_sync_ms": 0.4377,
+        "writer_syncs": 118936,
+        "full_buffers": 0,
+        "max_gap_s": 1.0098,
+        "observation_errors": 0,
+        "restore": null,
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "case-insensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 150,
+          "oldest_waiting_query_ms": 246.222,
+          "sender_gaps": {
+            "sent_write": 28,
+            "write_flush": 58,
+            "flush_replay": 14,
+            "only_replay_unreported": 6,
+            "in_sync": 70
+          },
+          "sessions": {
+            "waiting": 1.04,
+            "wal_io_waiters": 0.1933,
+            "wal_lwlock_waiters": 0.3633,
+            "lock_waiters": 0.04
+          },
+          "wal_sync_ms": 0.4377,
+          "wal_sync": 118936,
+          "wal_mib": 21.4489,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 21.9875,
+            "flushed": 21.9886,
+            "replayed": 21.9886
+          },
+          "receiver_wait": {
+            "WalSync": 63,
+            "WalReceiverMain": 229,
+            "none": 8
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 297,
+            "none": 3
+          }
+        },
+        "alignment_half_width_s": 0.110131,
+        "mean_log_flush_ms": {
+          "writer": 0.2306,
+          "standby": 0.2451
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 11,
+            "bins_with_checkpoints": 11,
+            "scheduled": 2200,
+            "missed": 529,
+            "median_standby_ms": 2.4865,
+            "median_writer_ms": 2.2624,
+            "median_writer_sync_ms": 2.7263,
+            "median_sync_waiters": 1.0
+          },
+          "at_or_below_MB_s": {
+            "bins": 48,
+            "bins_with_checkpoints": 48,
+            "scheduled": 9600,
+            "missed": 0,
+            "median_standby_ms": 0.0726,
+            "median_writer_ms": 0.0765,
+            "median_writer_sync_ms": 0.2626,
+            "median_sync_waiters": 0.6
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 41,
+            "missed": 0
+          },
+          {
+            "reason": "trailing boundary",
+            "scheduled": 159,
+            "missed": 0
+          }
+        ],
+        "max_step_ms": 574.95,
+        "including_drain_max_query_age_ms": 246.222,
+        "median_host_load": 14.063
+      }
+    },
+    "ext4-1": {
+      "complete": true,
+      "controller_exit": 0,
+      "pair_completed": true,
+      "commit_delay_us": 4000,
+      "ext4_batching": false,
+      "overlap_lower_bound_seconds": 299.593971,
+      "transfer": {
+        "workload_passed": true,
+        "verified": 12000,
+        "verified_tenants": 10000,
+        "failures": {},
+        "missed": 0,
+        "commands": 96600,
+        "routed": {
+          "c": 32200,
+          "go": 32200,
+          "rust": 32200
+        },
+        "max_arrival_delay_ms": 25.993,
+        "p95_worker_start_ms": 0.997,
+        "p95_workflow_ms": 105.588,
+        "writer_sync_ms": 0.6379,
+        "writer_syncs": 36767,
+        "full_buffers": 0,
+        "max_gap_s": 1.0053,
+        "observation_errors": 0,
+        "restore": {
+          "publications": 12000,
+          "restored_bytes": 943934400,
+          "restored_digests": 12000,
+          "tenants": 10000
+        },
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "case-insensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 88,
+          "oldest_waiting_query_ms": 24.134,
+          "sender_gaps": {
+            "sent_write": 9,
+            "write_flush": 33,
+            "flush_replay": 13,
+            "only_replay_unreported": 12,
+            "in_sync": 34
+          },
+          "sessions": {
+            "waiting": 0.7033,
+            "wal_io_waiters": 0.2067,
+            "wal_lwlock_waiters": 1.0233,
+            "lock_waiters": 0.12
+          },
+          "wal_sync_ms": 0.6376,
+          "wal_sync": 36722,
+          "wal_mib": 1196.0563,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 1272.6134,
+            "flushed": 1272.6134,
+            "replayed": 1272.6134
+          },
+          "receiver_wait": {
+            "WalReceiverMain": 241,
+            "WalSync": 56,
+            "none": 3
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 298,
+            "none": 1,
+            "DataFileRead": 1
+          }
+        },
+        "alignment_half_width_s": 0.108046,
+        "mean_log_flush_ms": {
+          "writer": 0.0714,
+          "standby": 0.066
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 0,
+            "bins_with_checkpoints": 0,
+            "scheduled": 0,
+            "missed": 0,
+            "median_standby_ms": null,
+            "median_writer_ms": null,
+            "median_writer_sync_ms": null,
+            "median_sync_waiters": null
+          },
+          "at_or_below_MB_s": {
+            "bins": 59,
+            "bins_with_checkpoints": 59,
+            "scheduled": 11840,
+            "missed": 0,
+            "median_standby_ms": 0.0626,
+            "median_writer_ms": 0.0679,
+            "median_writer_sync_ms": 0.6314,
+            "median_sync_waiters": 0.6
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 41,
+            "missed": 0
+          },
+          {
+            "reason": "trailing boundary",
+            "scheduled": 119,
+            "missed": 0
+          }
+        ],
+        "max_step_ms": 220.703,
+        "including_drain_max_query_age_ms": 24.134,
+        "median_host_load": 8.96
+      },
+      "directory": {
+        "workload_passed": true,
+        "verified": 12000,
+        "verified_tenants": 10000,
+        "failures": {},
+        "missed": 0,
+        "commands": 132000,
+        "routed": {
+          "c": 44000,
+          "go": 44000,
+          "rust": 44000
+        },
+        "max_arrival_delay_ms": 23.362,
+        "p95_worker_start_ms": 1.004,
+        "p95_workflow_ms": 103.716,
+        "writer_sync_ms": 0.2771,
+        "writer_syncs": 37294,
+        "full_buffers": 0,
+        "max_gap_s": 1.0174,
+        "observation_errors": 0,
+        "restore": {
+          "live_leases_after_churn": 10000,
+          "matched_generations": 10000,
+          "restored_fleet_leases": 0
+        },
+        "io_causes": {},
+        "failed_steps": {},
+        "writer_wait_filter": "case-insensitive",
+        "writer_samples": {
+          "samples": 300,
+          "samples_with_waiters": 72,
+          "oldest_waiting_query_ms": 40.812,
+          "sender_gaps": {
+            "sent_write": 9,
+            "write_flush": 13,
+            "flush_replay": 3,
+            "only_replay_unreported": 3,
+            "in_sync": 47
+          },
+          "sessions": {
+            "waiting": 0.6233,
+            "wal_io_waiters": 0.0267,
+            "wal_lwlock_waiters": 0.86,
+            "lock_waiters": 0.0
+          },
+          "wal_sync_ms": 0.2771,
+          "wal_sync": 37294,
+          "wal_mib": 22.658,
+          "checkpoints": 1
+        },
+        "standby_samples": {
+          "samples": 300,
+          "advance_mib": {
+            "written": 23.1351,
+            "flushed": 23.1351,
+            "replayed": 23.1351
+          },
+          "receiver_wait": {
+            "WalReceiverMain": 291,
+            "WalSync": 7,
+            "none": 2
+          },
+          "startup_wait": {
+            "RecoveryWalStream": 299,
+            "none": 1
+          }
+        },
+        "alignment_half_width_s": 0.11657,
+        "mean_log_flush_ms": {
+          "writer": 0.071,
+          "standby": 0.066
+        },
+        "host_postgres": {
+          "above_MB_s": {
+            "bins": 0,
+            "bins_with_checkpoints": 0,
+            "scheduled": 0,
+            "missed": 0,
+            "median_standby_ms": null,
+            "median_writer_ms": null,
+            "median_writer_sync_ms": null,
+            "median_sync_waiters": null
+          },
+          "at_or_below_MB_s": {
+            "bins": 59,
+            "bins_with_checkpoints": 59,
+            "scheduled": 11800,
+            "missed": 0,
+            "median_standby_ms": 0.0621,
+            "median_writer_ms": 0.0663,
+            "median_writer_sync_ms": 0.2655,
+            "median_sync_waiters": 0.6
+          }
+        },
+        "host_postgres_boundary_starts": [
+          {
+            "reason": "leading boundary",
+            "scheduled": 41,
+            "missed": 0
+          },
+          {
+            "reason": "trailing boundary",
+            "scheduled": 159,
+            "missed": 0
+          }
+        ],
+        "max_step_ms": 109.825,
+        "including_drain_max_query_age_ms": 40.812,
+        "median_host_load": 8.96
+      }
+    }
+  },
+  "default_ext4_comparison": {
+    "transfer": {
+      "no_observed_writes_without_misses": {
+        "windows": 67,
+        "starts": 13400,
+        "missed": 0,
+        "median_writer_ms": 0.0793,
+        "median_standby_ms": 0.0739,
+        "median_writer_sync_ms": 0.4443,
+        "median_sync_waiters": 0.4
+      },
+      "writes_without_misses": {
+        "windows": 72,
+        "starts": 14399,
+        "missed": 0,
+        "median_writer_ms": 2.4396,
+        "median_standby_ms": 1.8754,
+        "median_writer_sync_ms": 7.4659,
+        "median_sync_waiters": 3.2
+      },
+      "misses": {
+        "windows": 38,
+        "starts": 7600,
+        "missed": 1936,
+        "median_writer_ms": 3.1132,
+        "median_standby_ms": 2.7282,
+        "median_writer_sync_ms": 9.1794,
+        "median_sync_waiters": 4.8
+      }
+    },
+    "directory": {
+      "no_observed_writes_without_misses": {
+        "windows": 67,
+        "starts": 13400,
+        "missed": 0,
+        "median_writer_ms": 0.0798,
+        "median_standby_ms": 0.0734,
+        "median_writer_sync_ms": 0.2732,
+        "median_sync_waiters": 0.6
+      },
+      "writes_without_misses": {
+        "windows": 81,
+        "starts": 16199,
+        "missed": 0,
+        "median_writer_ms": 2.4557,
+        "median_standby_ms": 2.9324,
+        "median_writer_sync_ms": 2.9955,
+        "median_sync_waiters": 2.0
+      },
+      "misses": {
+        "windows": 29,
+        "starts": 5800,
+        "missed": 1571,
+        "median_writer_ms": 3.1609,
+        "median_standby_ms": 3.7614,
+        "median_writer_sync_ms": 4.5733,
+        "median_sync_waiters": 3.2
+      }
+    },
+    "above_MB_s": {
+      "0": {
+        "windows": 220,
+        "starts": 43998,
+        "missed": 3507,
+        "median_writer_ms": 2.582,
+        "median_standby_ms": 2.5976,
+        "median_writer_sync_ms": 4.3098,
+        "median_sync_waiters": 3.1
+      },
+      "1": {
+        "windows": 190,
+        "starts": 37998,
+        "missed": 3121,
+        "median_writer_ms": 2.6402,
+        "median_standby_ms": 2.7126,
+        "median_writer_sync_ms": 5.1959,
+        "median_sync_waiters": 3.2
+      },
+      "5": {
+        "windows": 168,
+        "starts": 33598,
+        "missed": 1458,
+        "median_writer_ms": 2.6267,
+        "median_standby_ms": 2.6793,
+        "median_writer_sync_ms": 5.1063,
+        "median_sync_waiters": 3.2
+      },
+      "10": {
+        "windows": 102,
+        "starts": 20398,
+        "missed": 800,
+        "median_writer_ms": 2.6267,
+        "median_standby_ms": 2.6687,
+        "median_writer_sync_ms": 4.9169,
+        "median_sync_waiters": 3.2
+      }
+    },
+    "at_or_below_MB_s": {
+      "0": {
+        "windows": 134,
+        "starts": 26800,
+        "missed": 0,
+        "median_writer_ms": 0.0794,
+        "median_standby_ms": 0.0736,
+        "median_writer_sync_ms": 0.391,
+        "median_sync_waiters": 0.4
+      },
+      "1": {
+        "windows": 164,
+        "starts": 32800,
+        "missed": 386,
+        "median_writer_ms": 0.0816,
+        "median_standby_ms": 0.0759,
+        "median_writer_sync_ms": 0.4099,
+        "median_sync_waiters": 0.6
+      },
+      "5": {
+        "windows": 186,
+        "starts": 37200,
+        "missed": 2049,
+        "median_writer_ms": 0.0852,
+        "median_standby_ms": 0.0771,
+        "median_writer_sync_ms": 0.436,
+        "median_sync_waiters": 0.6
+      },
+      "10": {
+        "windows": 252,
+        "starts": 50400,
+        "missed": 2707,
+        "median_writer_ms": 0.1028,
+        "median_standby_ms": 0.0935,
+        "median_writer_sync_ms": 0.752,
+        "median_sync_waiters": 0.8
+      }
+    },
+    "all_matched": {
+      "windows": 354,
+      "starts": 70798,
+      "missed": 3507,
+      "median_writer_ms": 2.1604,
+      "median_standby_ms": 1.6692,
+      "median_writer_sync_ms": 2.6745,
+      "median_sync_waiters": 1.2
+    }
+  },
+  "repeat_preflight": {
+    "expirations": 5,
+    "samples": 150,
+    "load_above_cpu_count": 144,
+    "compression_at_least_1_gib": 57,
+    "swapouts": 0,
+    "clear": 3
+  }
+}

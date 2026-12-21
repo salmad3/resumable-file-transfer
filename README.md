@@ -86,7 +86,8 @@ aborted upload. The drill checks the client's receipt before resuming.
 ## Verify the implementations
 
 The [paired trials](docs/isolation.md) trace missed starts at 40 workflows
-per second per service and check both datasets after recovery.
+per second per service. The [replication traces](docs/replication-waits.md)
+show how long both log disks took to flush and which runs passed recovery.
 
 ```sh
 make test-c     # C server and Python clients

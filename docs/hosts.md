@@ -47,8 +47,8 @@ networking. The trial used QEMU 8.0.2. Each guest has a 16 GiB
 virtual disk. The builder checks for 6 GiB free on the template volume.
 The drill checks for 16 GiB free under `/tmp` and 8 GiB on each guest root
 disk. A pair needs 32 GiB free on the host. Separate log volumes raise
-the host minimum to 22 GiB for one lab or 44 GiB for a pair. These checks cannot reserve free space. Monitor
-disk use during the run.
+the host minimum to 22 GiB for one lab or 44 GiB for a pair. These
+checks cannot reserve free space. Monitor disk use during the run.
 Run the commands from the repository root and keep the images in a
 private directory outside the checkout.
 
@@ -109,6 +109,19 @@ through drain. It includes filesystem activity on each device. A
 passing run needs both writes and completed flushes on each log disk.
 These counters describe guest I/O. All virtual disks still use one SSD.
 
+With `--separate-wal` and a recorded sustained workload, the controller
+samples both guests' root and log disks once a second. It also records
+what the standby has written, flushed and replayed. Each connection
+uses a separate SSH session. Failed samples and gaps over 2.5 seconds
+fail the run. See [replication waits](replication-waits.md) for the
+counter definitions and the paired measurements.
+
+Use `--no-ext4-batching` with `--separate-wal` to mount only the log
+devices with [`max_batch_time=0`](https://www.kernel.org/doc/html/latest/admin-guide/ext4.html).
+This removes the filesystem's delay for grouping synchronous writes.
+The controller checks the mount options at setup and on both sides of
+the workload. The root filesystem keeps its defaults.
+
 Use `--isolate-dispatch` to add a third virtual CPU to the client guest.
 The scheduler runs on CPU 2. Workers and the checkpoint writer retain
 CPUs 0 and 1. The client checks each thread at startup and again at
@@ -123,8 +136,12 @@ The guest lab uses one HAProxy thread and eight database sessions per
 server. Guest writeback starts at 1 MiB of dirty data with an 8 MiB
 limit. PostgreSQL uses 8 MiB of WAL buffers, 64 MiB segments and a
 one-second standby status interval.
-The first committer can wait four milliseconds so concurrent transactions
-can share a log flush. A lone transaction pays the same delay.
+By default, the first committer can wait four milliseconds so that
+concurrent transactions share a log flush. A lone transaction pays the
+same delay. Use `--commit-delay-us` to vary the [PostgreSQL group commit
+delay](https://www.postgresql.org/docs/17/wal-configuration.html) from
+0 to 100,000 microseconds. Both controllers must request the same
+value. The reference configuration fixes it at zero.
 The database still requires `fsync`, full-page writes and synchronous
 replay. The SSH tunnels use AES-256-GCM.
 
