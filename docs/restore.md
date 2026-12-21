@@ -88,9 +88,9 @@ silently restore revoked access.
    domains. Monitor backup age, archive gaps and the last successful restore.
 3. For recovery beyond the base backup, retain an unbroken
    [WAL archive](https://www.postgresql.org/docs/18/continuous-archiving.html)
-   through the intended target. Both drills use only the WAL bundled with
-   the backup. Choose the recovery point explicitly and record which
-   acknowledged changes may be missing.
+   through the intended target. The [archive drill](site-recovery.md) recovers
+   beyond the backup and compares the restored state with client receipts.
+   The other two drills use the WAL bundled with the base backup.
 
 ## Reopen the shard
 
