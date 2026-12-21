@@ -10,9 +10,10 @@ import stat
 import sys
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event, current_thread, get_native_id
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -101,6 +102,178 @@ class CheckpointTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.trial([], return_value=SUCCESS)
         self.assertEqual(records(self.path), rows)
+
+    def test_slow_flush_preserves_snapshots_and_bounds_pending_writes(self):
+        sink = io.BytesIO()
+        blocked = Event()
+        release = Event()
+
+        def flush():
+            blocked.set()
+            if not release.wait(3):
+                raise TimeoutError("writer not released")
+
+        total = fleet.Totals()
+        progress = fleet.Checkpoints(sink, False, "test", total)
+        clock = Clock()
+        with (
+            patch("fleet.time", clock),
+            patch.object(sink, "flush", side_effect=flush) as flushes,
+            progress.writing(False),
+        ):
+            try:
+                progress.start(self.options, len(KEYS))
+                self.assertTrue(blocked.wait(1))
+                for _ in range(7):
+                    total.outcomes["queue_full"] += 1
+                    clock.sleep(1)
+                    progress.emit("running")
+                clock.sleep(1)
+                with self.assertRaisesRegex(RuntimeError, "backlog"):
+                    progress.emit("running")
+            finally:
+                release.set()
+        rows = [json.loads(row) for row in sink.getvalue().splitlines()]
+        self.assertEqual([r["dropped"] for r in rows], list(range(8)))
+        self.assertEqual(flushes.call_count, 8)
+        self.assertEqual(len(progress.writes), 8)
+
+    def test_failed_final_checkpoint_cannot_certify_a_run(self):
+        write = fleet.Checkpoints.write
+
+        def fail_final(progress, record, queued):
+            if record["phase"] == "final":
+                raise OSError("failed flush")
+            return write(progress, record, queued)
+
+        self.options.proxy_metrics = None
+        with (
+            patch.object(fleet.Checkpoints, "write", fail_final),
+            self.assertRaisesRegex(OSError, "failed flush"),
+        ):
+            self.trial([], return_value=SUCCESS)
+        self.assertEqual(records(self.path)[-1]["phase"], "drained")
+
+    def test_isolated_workers_and_checkpoint_writer_verify_their_own_masks(self):
+        self.options.isolate_dispatch = True
+        self.options.workers = 16
+        masks = {}
+        verified = set()
+        caller = get_native_id()
+        sampled = []
+
+        def pin(pid, cpus):
+            self.assertEqual(pid, 0)
+            masks[get_native_id()] = cpus
+
+        def read(pid):
+            if pid:
+                sampled.append(pid)
+                return masks[pid]
+            thread = get_native_id()
+            if thread in masks:
+                verified.add(thread)
+            return masks.get(thread, {0, 1, 2})
+
+        def run(*args):
+            self.assertEqual(masks[caller], {2})
+            self.assertEqual(len(verified), 18)
+            self.assertEqual(masks[get_native_id()], {0, 1})
+            return SUCCESS
+
+        with (
+            patch.object(fleet.os, "sched_setaffinity", pin, create=True),
+            patch.object(fleet.os, "sched_getaffinity", read, create=True),
+        ):
+            report = self.trial([exporter(0, 0, 0), exporter(2, 2, 2)], side_effect=run)
+        self.assertTrue(report["passed"])
+        self.assertCountEqual(sampled, masks)
+        self.assertEqual(masks.pop(caller), {0, 1, 2})
+        self.assertTrue(all(mask == {0, 1} for mask in masks.values()))
+        self.assertEqual(report["dispatch_affinity"]["worker_count"], 16)
+        self.assertEqual(report["dispatch_affinity"]["scheduler"], [2])
+        self.assertEqual(report["dispatch_affinity"]["workers"], [0, 1])
+        self.assertEqual(report["dispatch_affinity"]["checkpoint_writer"], [0, 1])
+        self.assertEqual(report["checkpoint_writes"], 3)
+        for field in ("checkpoint_write_ms", "checkpoint_delay_ms"):
+            self.assertGreaterEqual(report[field]["max"], 0)
+
+    def test_drift_or_lost_thread_at_drain_invalidates_the_run(self):
+        self.options.isolate_dispatch = True
+        self.options.proxy_metrics = None
+        for fault in ("worker", "writer", "scheduler", "missing"):
+            with self.subTest(fault=fault):
+                self.check_drift(fault)
+
+    def check_drift(self, fault):
+        masks = {}
+        roles = {}
+        caller = get_native_id()
+
+        def pin(pid, cpus):
+            tid = get_native_id()
+            masks[tid] = cpus
+            if tid == caller:
+                roles[tid] = "scheduler"
+            elif current_thread().name.startswith("checkpoint"):
+                roles[tid] = "writer"
+            else:
+                roles[tid] = "worker"
+
+        def read(pid):
+            if not pid:
+                return masks.get(get_native_id(), {0, 1, 2})
+            if fault == "missing":
+                raise ProcessLookupError
+            return {0, 1, 2} if roles[pid] == fault else masks[pid]
+
+        with (
+            patch.object(fleet.os, "sched_setaffinity", pin, create=True),
+            patch.object(fleet.os, "sched_getaffinity", read, create=True),
+        ):
+            report = self.trial([], return_value=SUCCESS)
+        self.assertEqual(masks[caller], {0, 1, 2})
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["ok"], 2)
+        self.assertEqual(report["affinity_error"], "drain_verification_failed")
+        self.assertNotIn("dispatch_affinity", report)
+        final = records(self.path)[-1]
+        self.assertEqual(final["phase"], "final")
+        self.assertFalse(final["passed"])
+        self.assertEqual(final["affinity_error"], report["affinity_error"])
+        self.path.unlink()
+
+    def test_abort_sink_failure_preserves_original_fault(self):
+        self.options.proxy_metrics = None
+        write = fleet.Checkpoints.write
+
+        def fail_abort(progress, record, queued):
+            if record["phase"] == "aborted":
+                raise OSError("failed flush")
+            return write(progress, record, queued)
+
+        with (
+            patch.object(fleet.Checkpoints, "write", fail_abort),
+            self.assertRaises(ssl.SSLCertVerificationError) as error,
+        ):
+            self.trial([], side_effect=ssl.SSLCertVerificationError("certificate"))
+        self.assertIsInstance(error.exception.__cause__, OSError)
+
+    def test_affinity_mismatch_restores_caller_and_prevents_traffic(self):
+        self.options.isolate_dispatch = True
+        original = {0, 1, 2}
+        with (
+            patch.object(fleet.os, "sched_setaffinity", create=True) as set_mask,
+            patch.object(
+                fleet.os, "sched_getaffinity", return_value=original, create=True
+            ),
+            patch.object(fleet.Workflow, "run") as worker,
+            self.assertRaisesRegex(RuntimeError, "verify client CPU affinity"),
+        ):
+            fleet.measure(self.options, None, KEYS)
+        worker.assert_not_called()
+        set_mask.assert_called_with(0, original)
+        self.assertEqual(records(self.path), [])
 
     def test_stderr_only_and_status_when_final_scrape_fails(self):
         command = [
@@ -295,10 +468,12 @@ class CheckpointTests(unittest.TestCase):
         with (
             patch("fleet.time", clock),
             patch("fleet.wait", side_effect=wait),
-            patch("fleet.ThreadPoolExecutor") as pool,
+            patch(
+                "fleet.ThreadPoolExecutor",
+                side_effect=[fleet.ThreadPoolExecutor(1), nullcontext(executor)],
+            ),
             patch("fleet.prepare_workers"),
         ):
-            pool.return_value.__enter__.return_value = executor
             report = fleet.measure(self.options, None, KEYS)
         self.assertFalse(report["passed"])
         rows = records(self.path)

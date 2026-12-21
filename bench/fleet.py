@@ -13,12 +13,13 @@ import stat
 import sys
 import time
 from array import array
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from hashlib import sha256
 from pathlib import Path
-from threading import Barrier, BrokenBarrierError
+from threading import Barrier, BrokenBarrierError, get_native_id
+from time import perf_counter_ns
 
 import fleet_profile as profile
 from sustain import SECOND, distribution, remaining
@@ -316,6 +317,54 @@ class Totals:
         return result
 
 
+def pin_thread(cpus):
+    """Linux pid zero addresses the calling thread, including inside a guest."""
+    os.sched_setaffinity(0, cpus)
+    if os.sched_getaffinity(0) != cpus:
+        raise RuntimeError("unable to verify client CPU affinity")
+    return get_native_id()
+
+
+def measured_affinity(scheduler, workers, writer, count):
+    """Recheck each distinct Linux thread while both pools are still live."""
+    participants = [scheduler, *workers]
+    if writer is not None:
+        participants.append(writer)
+    if len(workers) != count or len(set(participants)) != len(participants):
+        raise RuntimeError("missing or duplicate pinned thread")
+    dispatch = os.sched_getaffinity(scheduler)
+    work = [os.sched_getaffinity(tid) for tid in workers]
+    output = os.sched_getaffinity(writer) if writer is not None else None
+    if (
+        dispatch != {2}
+        or any(mask != {0, 1} for mask in work)
+        or (writer is not None and output != {0, 1})
+    ):
+        raise RuntimeError("client CPU affinity changed during trial")
+    return {
+        "scheduler": sorted(dispatch),
+        "workers": sorted(work[0]),
+        "worker_count": len(work),
+        "checkpoint_writer": sorted(output) if writer is not None else None,
+    }
+
+
+@contextmanager
+def dispatch_affinity(isolate):
+    if not isolate:
+        yield
+        return
+    if not hasattr(os, "sched_setaffinity") or not hasattr(os, "sched_getaffinity"):
+        raise RuntimeError("dispatch isolation requires Linux thread affinity")
+    original = os.sched_getaffinity(0)
+    if not {0, 1, 2} <= original:
+        raise RuntimeError("dispatch isolation requires CPUs 0, 1 and 2")
+    try:
+        yield pin_thread({2})
+    finally:
+        pin_thread(original)
+
+
 class Checkpoints:
     """Emit cumulative aggregates without sorting latency samples on the hot path."""
 
@@ -325,6 +374,42 @@ class Checkpoints:
         self.run_id = run_id
         self.total = total
         self.active = stream is not None or mirror
+        self.writer_tid = None
+
+        self.pending = deque()
+        self.delays = []
+        self.writes = []
+
+    @contextmanager
+    def writing(self, isolate):
+        if not self.active:
+            yield
+            return
+        # A single writer preserves order. Start it before the first slot.
+        with ThreadPoolExecutor(1, thread_name_prefix="checkpoint") as writer:
+            self.writer = writer
+            if isolate:
+                self.writer_tid = writer.submit(pin_thread, {0, 1}).result()
+            else:
+                writer.submit(perf_counter_ns).result()
+            try:
+                yield
+            except BaseException as error:
+                # An abort record may itself fail to flush. Keep the cause
+                # of the failed run visible to the controller.
+                try:
+                    self.collect(wait=True)
+                except Exception as failure:
+                    raise error from failure
+                raise
+            else:
+                self.collect(wait=True)
+
+    def collect(self, *, wait=False):
+        while self.pending and (wait or self.pending[0].done()):
+            delay, duration = self.pending.popleft().result()
+            self.delays.append(delay)
+            self.writes.append(duration)
 
     def start(self, options, tenants):
         self.start_ns = time.monotonic_ns()
@@ -341,6 +426,7 @@ class Checkpoints:
     def emit(self, phase, pending=0, **fields):
         if not self.active:
             return
+        self.collect()
         now = time.monotonic_ns()
         elapsed = now - self.start_ns
         if phase == "running":
@@ -360,6 +446,14 @@ class Checkpoints:
             **counts,
             **fields,
         }
+        # Snapshot all counts here. Never read the changing Totals from
+        # the writer or wait for a blocked sink while scheduling arrivals.
+        if len(self.pending) >= 8:
+            raise RuntimeError("checkpoint writer backlog exceeded")
+        self.pending.append(self.writer.submit(self.write, record, perf_counter_ns()))
+
+    def write(self, record, queued):
+        started = perf_counter_ns()
         line = json.dumps(record, separators=(",", ":"), sort_keys=True)
         try:
             if self.stream is not None:
@@ -368,6 +462,7 @@ class Checkpoints:
         finally:
             if self.mirror:
                 print("checkpoint " + line, file=sys.stderr, flush=True)
+        return started - queued, perf_counter_ns() - started
 
     def drain(self, pending):
         if not self.active:
@@ -404,20 +499,38 @@ class WorkerStartupError(RuntimeError):
     """The fixed client pool was unavailable before the first slot."""
 
 
-def prepare_workers(pool, count):
+def prepare_workers(pool, count, isolate=False):
     """Start the entire fixed pool without sending any warmup traffic."""
     # An idle thread cannot satisfy a second slot until every worker
     # exists. A failed start must abort the trial before its first arrival.
     ready = Barrier(count, timeout=5)
-    jobs = [pool.submit(ready.wait) for _ in range(count)]
+
+    def prepare():
+        ready.wait()
+        if isolate:
+            return pin_thread({0, 1})
+
+    jobs = [pool.submit(prepare) for _ in range(count)]
     try:
-        for job in jobs:
-            job.result()
+        return [job.result() for job in jobs]
     except BrokenBarrierError as error:
         raise WorkerStartupError("worker startup timed out") from error
 
 
 def schedule(options, worker, total, intervals, progress):
+    isolate = getattr(options, "isolate_dispatch", False)
+    with dispatch_affinity(isolate) as scheduler, progress.writing(isolate):
+        report = run_schedule(options, worker, total, intervals, progress, scheduler)
+    if progress.active:
+        report.update(
+            checkpoint_writes=len(progress.writes),
+            checkpoint_write_ms=distribution(progress.writes),
+            checkpoint_delay_ms=distribution(progress.delays),
+        )
+    return report
+
+
+def run_schedule(options, worker, total, intervals, progress, scheduler):
     offered = options.rate * options.seconds
     keys = worker.keys
     arrivals = array("Q")
@@ -438,7 +551,7 @@ def schedule(options, worker, total, intervals, progress):
         progress.emit("aborted", passed=False, metrics_error=f"initial_{error.reason}")
         raise
     with ThreadPoolExecutor(max_workers=options.workers) as pool:
-        prepare_workers(pool, options.workers)
+        workers = prepare_workers(pool, options.workers, scheduler is not None)
         pending = {}
         cpu_start = time.process_time()
         start = progress.start(options, len(keys))
@@ -472,19 +585,35 @@ def schedule(options, worker, total, intervals, progress):
                 progress.emit("running", len(pending))
             for future in progress.drain(pending):
                 collect(future)
+            affinity = None
+            if scheduler is not None:
+                try:
+                    affinity = measured_affinity(
+                        scheduler, workers, progress.writer_tid, options.workers
+                    )
+                except (RuntimeError, OSError):
+                    # All replies are in. A failed mask check invalidates
+                    # the run without erasing those measurements.
+                    affinity = None
         except BaseException as error:
             reason = (
                 "certificate"
                 if isinstance(error, ssl.SSLCertVerificationError)
                 else "interrupted"
             )
-            progress.emit("aborted", len(pending), passed=False, reason=reason)
+            try:
+                progress.emit("aborted", len(pending), passed=False, reason=reason)
+            except Exception as failure:
+                raise error from failure
             raise
     elapsed = (time.monotonic_ns() - start) / SECOND
     cpu = time.process_time() - cpu_start
     duration = max(elapsed, options.seconds)
     progress.emit("drained")
+    progress.collect(wait=True)  # Persist client totals before the exporter scrape.
     report = total.report(detail=True)
+    if affinity is not None:
+        report["dispatch_affinity"] = affinity
     report.update(
         service=profile.SCHEMA,
         run_id=worker.run_id,
@@ -518,6 +647,9 @@ def schedule(options, worker, total, intervals, progress):
     # even when every client workflow succeeds.
     evidence["metrics_verified"] = bool(before) and "metrics_error" not in evidence
     passed = passed and "metrics_error" not in evidence
+    if scheduler is not None and affinity is None:
+        evidence["affinity_error"] = "drain_verification_failed"
+        passed = False
     progress.emit("final", passed=passed, **evidence)
     report.update(evidence)
     report["passed"] = passed
@@ -575,6 +707,11 @@ def main():
     setup.add_argument("--directory", type=Path, required=True)
     local_run = modes.add_parser("local")
     external = modes.add_parser("run")
+    external.add_argument(
+        "--isolate-dispatch",
+        action="store_true",
+        help="pin dispatch to Linux CPU 2 and workers and checkpoint writer to CPUs 0 and 1",
+    )
     external.add_argument("--host", required=True)
     external.add_argument("--port", type=int, required=True)
     external.add_argument("--ca-file", type=Path, required=True)

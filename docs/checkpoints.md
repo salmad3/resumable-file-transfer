@@ -15,7 +15,15 @@ existing path. It flushes each line to the operating system. A power cut
 can still lose buffered writes. To collect progress on another machine,
 use `--checkpoint-stderr` alone or alongside the file. Each mirrored line
 starts with `checkpoint ` followed by the same JSON object. Drain stderr
-continuously. A blocked output stream can delay the scheduler.
+continuously. One thread writes the snapshots in order. If eight writes
+are outstanding when the next snapshot is due, the trial fails. The
+client waits for the writer at shutdown. Use an external timeout if
+the reader can stall indefinitely. The guest drill sets one.
+
+The report counts completed writes in `checkpoint_writes`. Compare
+`checkpoint_delay_ms` (time waiting for the writer) with
+`checkpoint_write_ms` (encoding and output). A slow reader can delay
+delivery even when the client schedules arrivals on time.
 
 ## Read the last complete line
 

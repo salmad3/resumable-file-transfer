@@ -82,6 +82,19 @@ Discard the test cluster and credentials after one run. A failed upload
 may leave an incomplete object. Published files retain their quota slots.
 The report distinguishes `quota` refusals from a busy server.
 
+## Separate the scheduler from workers
+
+On Linux, add `--isolate-dispatch` to `fleet.py run` when the client
+can use CPUs 0, 1 and 2. The scheduler takes CPU 2. Workers and the
+checkpoint writer use CPUs 0 and 1. The client reads back the masks
+at startup and again at drain. A missing thread or a changed mask
+fails the run. The report records the final masks in `dispatch_affinity`.
+
+Compare `arrival_delay_ms` with `dispatch_ms`. The first measures how late
+the scheduler was when it decided whether to admit a workflow. The
+second measures how long an admitted workflow waited from its scheduled
+time until a worker started. A full queue can reject an on-time arrival.
+
 ## Interpret a run
 
 The driver rotates tenants in order and schedules starts independently of
