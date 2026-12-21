@@ -1,21 +1,27 @@
 """Exercise the workload gate with local samples and no live services."""
 
 import json
+import socket
 import tempfile
 import unittest
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from observations import (
     LANGUAGES,
     LAST_SUCCESS,
+    NATIVE_COUNTS,
     PREFIX,
     RESULTS,
+    STORAGE_COUNTS,
+    STORAGE_TIMES,
+    fixed_writer_sampler,
     healthy,
     observe,
     probes,
+    read_sample,
     record,
     unique,
 )
@@ -124,6 +130,94 @@ class Samples(unittest.TestCase):
                 healthy("replication", sample, 101)
         with self.assertRaises(ValueError):
             json.loads('{"sessions": 1, "sessions": 2}', object_pairs_hook=unique)
+
+    def test_timeout_fails_this_sample_then_opens_a_new_session(self):
+        sessions = [MagicMock(), MagicMock()]
+        first, second = [proc.__enter__.return_value for proc in sessions]
+        first.poll.return_value = second.poll.return_value = None
+        with (
+            patch("observations.subprocess.Popen", side_effect=sessions) as spawn,
+            patch("observations.stop") as stop,
+            patch(
+                "observations.read_sample", side_effect=[TimeoutError, b"ok"]
+            ) as read,
+            fixed_writer_sampler(SimpleNamespace(env={}), guest=False) as query,
+        ):
+            with self.assertRaises(TimeoutError):
+                query("first")
+            self.assertEqual(spawn.call_count, 1)
+            stop.assert_called_once_with(first)
+            self.assertEqual(query("next"), b"ok")
+            read.assert_called_with(second.stdout, 2.5)
+            self.assertEqual(query.reopens, 1)
+        self.assertEqual(stop.call_count, 2)
+        for session in sessions:
+            session.__exit__.assert_called_once()
+
+    def test_sampler_framing(self):
+        for payload, error in (
+            (b"{}", EOFError),
+            (b"{}\n{}\n", ValueError),
+            (b"x" * 8192, ValueError),
+        ):
+            with self.subTest(error=error):
+                sender, reader = socket.socketpair()
+                with sender, reader:
+                    sender.sendall(payload)
+                    sender.shutdown(socket.SHUT_WR)
+                    with self.assertRaises(error):
+                        read_sample(reader, 1)
+        sender, reader = socket.socketpair()
+        with sender, reader:
+            sender.sendall(b'{"sessions":1}\n')
+            self.assertEqual(json.loads(read_sample(reader, 1)), {"sessions": 1})
+            with self.assertRaises(TimeoutError):
+                read_sample(reader, 0.01)
+
+    def test_storage_diagnostics(self):
+        storage = dict.fromkeys(STORAGE_COUNTS, 0) | dict.fromkeys(STORAGE_TIMES, 0.2)
+        first = DB | {"storage": storage}
+        self.assertTrue(healthy("replication", first, 101))
+        self.assertTrue(healthy("replication", first | {"db_time": 101}, 102, first))
+        for invalid in (
+            None,
+            {},
+            storage | {"wal_bytes": -1},
+            storage | {"wal_write_ms": float("nan")},
+            storage | {"wal_sync": True},
+            storage | {"toast_dead_tuples": 0.5},
+            storage | {"extra": 0},
+        ):
+            with self.assertRaises(ValueError):
+                healthy("replication", DB | {"storage": invalid}, 101)
+        for current, previous in ((DB, first), (first, DB)):
+            with self.assertRaisesRegex(ValueError, "format changed"):
+                healthy("replication", current, 101, previous)
+
+    def test_native_storage_and_guest_formats_cannot_mix(self):
+        local = DB | {"storage": dict.fromkeys(NATIVE_COUNTS, 10)}
+        self.assertTrue(healthy("replication", local, 101))
+        guest = DB | {"storage": dict.fromkeys(STORAGE_COUNTS | STORAGE_TIMES, 10)}
+        with self.assertRaisesRegex(ValueError, "format changed"):
+            healthy("replication", local, 102, guest)
+        with self.assertRaisesRegex(ValueError, "regressed"):
+            healthy(
+                "replication",
+                local | {"storage": dict.fromkeys(NATIVE_COUNTS, 0)},
+                102,
+                local,
+            )
+
+    def test_storage_counter_reset_and_vacuum(self):
+        counters = dict.fromkeys(STORAGE_COUNTS | STORAGE_TIMES, 1)
+        first = DB | {"storage": counters}
+        next_row = DB | {"db_time": 101}
+        for key in ("wal_bytes", "wal_sync_ms", "checkpoints_requested"):
+            sample = next_row | {"storage": counters | {key: 0}}
+            with self.assertRaisesRegex(ValueError, "regressed"):
+                healthy("replication", sample, 102, first)
+        sample = next_row | {"storage": counters | {"dead_tuples": 0}}
+        self.assertTrue(healthy("replication", sample, 102, first))
 
     def test_record_keeps_unhealthy_samples(self):
         done = Event()

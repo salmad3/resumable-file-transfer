@@ -8,7 +8,7 @@ import select
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from threading import Barrier, Event
 
 from fence import _position
@@ -16,6 +16,37 @@ from stack import LANGUAGES, metric, scrape, stop
 
 # Measure query age explicitly. PostgreSQL does not expose the start time
 # of a SyncRep wait through pg_stat_activity.
+# The Debian lab runs PostgreSQL 17. Capture writer costs in the same
+# statement as replication state, keeping the sampler off the request path.
+STORAGE_TABLES = """
+WITH objects AS (
+    SELECT oid, reltoastrelid AS toast FROM pg_class
+    WHERE oid IN ('transfer.object'::regclass, 'transfer.page'::regclass)
+), vacuum AS (
+    SELECT relid FROM pg_stat_progress_vacuum WHERE datname = current_database()
+)
+"""
+NATIVE_FIELDS = """
+ 'storage', (SELECT json_build_object(
+    'wal_bytes', wal_bytes, 'wal_fpi', wal_fpi, 'wal_buffers_full', wal_buffers_full
+  ) FROM pg_stat_wal),
+"""
+NATIVE_COUNTS = {"wal_bytes", "wal_fpi", "wal_buffers_full"}
+STORAGE_FIELDS = """
+ 'storage', (SELECT json_build_object(
+    'wal_bytes', wal_bytes, 'wal_fpi', wal_fpi,
+    'wal_write', wal_write, 'wal_sync', wal_sync,
+    'wal_write_ms', wal_write_time, 'wal_sync_ms', wal_sync_time,
+    'wal_buffers_full', wal_buffers_full,
+    'checkpoints_timed', num_timed, 'checkpoints_requested', num_requested,
+    'vacuum_active', (SELECT count(*) FROM vacuum WHERE relid IN (SELECT oid FROM objects)),
+    'toast_vacuum_active', (SELECT count(*) FROM vacuum WHERE relid IN (SELECT toast FROM objects)),
+    'autovacuum_count', (SELECT sum(pg_stat_get_autovacuum_count(oid)) FROM objects),
+    'toast_autovacuum_count', (SELECT sum(pg_stat_get_autovacuum_count(toast)) FROM objects),
+    'dead_tuples', (SELECT sum(pg_stat_get_dead_tuples(oid)) FROM objects),
+    'toast_dead_tuples', (SELECT sum(pg_stat_get_dead_tuples(toast)) FROM objects)
+   ) FROM pg_stat_wal CROSS JOIN pg_stat_checkpointer),
+"""
 SAMPLE = """
 SELECT json_build_object(
  'db_time', extract(epoch FROM clock_timestamp()),
@@ -23,6 +54,7 @@ SELECT json_build_object(
  'waiting', count(*) FILTER (WHERE wait_event='SyncRep'),
  'oldest_waiting_query_ms', max(extract(epoch FROM clock_timestamp()-query_start)*1000)
     FILTER (WHERE wait_event='SyncRep'),
+{storage}
  'replicas', (SELECT coalesce(json_agg(json_build_object(
     'state',state, 'sync',sync_state,
     'sent',sent_lsn, 'flush',flush_lsn, 'replay',replay_lsn,
@@ -40,6 +72,28 @@ COUNTERS = RESULTS | {"probe_late_replies_total"}
 FAILURES = COUNTERS - {"success"}
 LAST_SUCCESS = "probe_last_success_timestamp_seconds"
 WAL = ("sent", "flush", "replay")
+STORAGE_TIMES = {"wal_write_ms", "wal_sync_ms"}
+STORAGE_COUNTS = {
+    "wal_bytes",
+    "wal_fpi",
+    "wal_write",
+    "wal_sync",
+    "wal_buffers_full",
+    "checkpoints_timed",
+    "checkpoints_requested",
+    "vacuum_active",
+    "toast_vacuum_active",
+    "autovacuum_count",
+    "toast_autovacuum_count",
+    "dead_tuples",
+    "toast_dead_tuples",
+}
+CUMULATIVE = (STORAGE_COUNTS | STORAGE_TIMES) - {
+    "vacuum_active",
+    "toast_vacuum_active",
+    "dead_tuples",
+    "toast_dead_tuples",
+}
 FIELDS = COUNTERS | {
     "backend_ready",
     "probe_start_delay_seconds",
@@ -131,7 +185,7 @@ def ready(row, now, previous):
 def synchronous(row, previous):
     if (
         not isinstance(row, dict)
-        or row.keys()
+        or row.keys() - {"storage"}
         != {"db_time", "sessions", "waiting", "oldest_waiting_query_ms", "replicas"}
         or not number(row["db_time"])
         or not row["db_time"]
@@ -141,6 +195,25 @@ def synchronous(row, previous):
         or not isinstance(row["replicas"], list)
     ):
         raise ValueError("invalid database sample")
+    # A recording may predate storage counters. Never accept a partial
+    # set or a change of format in the middle of a run.
+    if previous is not None and ("storage" in row) != ("storage" in previous):
+        raise ValueError("database sample format changed")
+    if "storage" in row:
+        storage = row["storage"]
+        if (
+            not isinstance(storage, dict)
+            or storage.keys() not in (NATIVE_COUNTS, STORAGE_COUNTS | STORAGE_TIMES)
+            or any(not count(storage[key]) for key in STORAGE_COUNTS & storage.keys())
+            or any(not number(storage[key]) for key in STORAGE_TIMES & storage.keys())
+        ):
+            raise ValueError("invalid storage counters")
+        if previous and previous["storage"].keys() != storage.keys():
+            raise ValueError("storage sample format changed")
+        if previous and any(
+            storage[k] < previous["storage"][k] for k in CUMULATIVE & storage.keys()
+        ):
+            raise ValueError("storage counters regressed")
     age = row["oldest_waiting_query_ms"]
     if (row["waiting"] and not number(age)) or (not row["waiting"] and age is not None):
         raise ValueError("inconsistent wait age")
@@ -229,7 +302,7 @@ def record(path, read, done, source=None, baseline=None):
                 return {
                     "samples": count,
                     "errors": errors,
-                    "max_gap_s": round(max(gap, time.monotonic() - last), 3),
+                    "max_gap_s": max(gap, time.monotonic() - last),
                 }
             due = max(due + 1, time.monotonic() + 0.1)
             # Take a final reading after the client drains, even if an
@@ -247,22 +320,108 @@ def complete(samples, seconds):
     )
 
 
+def read_sample(pipe, seconds):
+    # The sampler sends one fixed query and expects one compact JSON row.
+    # A timeout or partial response invalidates this session.
+    limit = time.monotonic() + seconds
+    data = bytearray()
+    while len(data) < 8192:
+        remaining = limit - time.monotonic()
+        if remaining <= 0 or not select.select([pipe], [], [], remaining)[0]:
+            raise TimeoutError("database sample timed out")
+        block = os.read(pipe.fileno(), 8192 - len(data))
+        if not block:
+            raise EOFError("database sampler disconnected")
+        data.extend(block)
+        if b"\n" in block:
+            if not data.endswith(b"\n") or data.count(b"\n") != 1:
+                raise ValueError("ambiguous database sample")
+            return bytes(data)
+    raise ValueError("oversized database sample")
+
+
 @contextmanager
-def observe(folder, writer, app):
+def fixed_writer_sampler(writer, *, guest):
+    # Use the same administrative connection for each sample. psql
+    # autocommit obtains a fresh statistics snapshot on every statement.
+    args = ["psql", "-XAtqw", "-v", "ON_ERROR_STOP=1"]
+    if guest:
+        args = [*writer.guest.ssh(), writer.command("exec " + " ".join(args))]
+    with ExitStack() as session:
+        proc = None
+        connections = 0
+
+        def query(sql):
+            nonlocal proc, connections
+            if guest:
+                writer.check_identity()
+            if proc is None:
+                proc = session.enter_context(
+                    subprocess.Popen(
+                        args,
+                        env=None if guest else writer.env,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.DEVNULL,
+                    )
+                )
+                session.callback(stop, proc)
+                connections += 1
+                query.reopens = connections - 1
+            try:
+                if proc.poll() is not None:
+                    raise RuntimeError("database sampler exited")
+                proc.stdin.write(sql.encode() + b"\n")
+                proc.stdin.flush()
+                return read_sample(proc.stdout, 2.5)
+            except Exception:
+                # Fail this sample. Reconnect at the next scheduled request
+                # so a stale reply cannot fill a later gap in the record.
+                proc = None
+                session.close()
+                raise
+
+        query.reopens = 0
+        yield query
+
+
+@contextmanager
+def observe(folder, writer, app, *, storage=None):
     summary = {}
     if folder is None:
         yield summary
         return
+    # The local drills use PostgreSQL 16 or 18. Only the dedicated
+    # PostgreSQL 17 guest exposes this combination of WAL timing views.
+    fields, required = {
+        None: ("", None),
+        "guest": (STORAGE_FIELDS, STORAGE_COUNTS | STORAGE_TIMES),
+        "native": (NATIVE_FIELDS, NATIVE_COUNTS),
+    }[storage]
+    guest = storage == "guest"
+    query = (STORAGE_TABLES if guest else "") + SAMPLE.format(storage=fields)
     done = Event()
-    sources = {
-        "replication": lambda: json.loads(
-            writer.query(SAMPLE), object_pairs_hook=unique
-        ),
-        "probes": lambda: probes(app.metrics),
-        "routes": lambda: routes(app.traffic),
-        "host": lambda: {"load": os.getloadavg()},
-    }
-    with ThreadPoolExecutor(len(sources)) as pool:
+    # A writer-loss diagnostic follows the promoted node on each query.
+    # During a fixed-writer trial, keep one session per independent monitor.
+    connection = (
+        fixed_writer_sampler(writer, guest=guest)
+        if storage
+        else nullcontext(writer.query)
+    )
+    with connection as execute, ThreadPoolExecutor(4) as pool:
+
+        def replication():
+            row = json.loads(execute(query), object_pairs_hook=unique)
+            if required and row.get("storage", {}).keys() != required:
+                raise ValueError("missing storage counters")
+            return row
+
+        sources = {
+            "replication": replication,
+            "probes": lambda: probes(app.metrics),
+            "routes": lambda: routes(app.traffic),
+            "host": lambda: {"load": os.getloadavg()},
+        }
         # Establish every counter baseline before the first command.
         baseline = Barrier(len(sources) + 1, timeout=2.5)
         tasks = {
@@ -278,6 +437,8 @@ def observe(folder, writer, app):
             done.set()
             for key, task in tasks.items():
                 summary[key] = task.result()
+            if storage:
+                summary["replication"]["reopens"] = execute.reopens
 
 
 @contextmanager
