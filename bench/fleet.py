@@ -1,0 +1,379 @@
+"""Schedule complete workflows against a private TLS test deployment."""
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import ssl
+import stat
+import sys
+import time
+from array import array
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
+from hashlib import sha256
+from pathlib import Path
+
+import fleet_profile as profile
+from sustain import SECOND, distribution, remaining
+from traffic import sessions
+
+ROOT = Path(__file__).resolve().parents[1]
+MAX_TENANTS = 65535  # Reserve a manifest row for the health probe.
+NETWORKS = tuple(
+    ipaddress.ip_network(cidr)
+    for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+WINDOW = 30
+
+
+def private_host(value):
+    address = ipaddress.IPv4Address(value)
+    if value != "127.0.0.1" and not any(address in network for network in NETWORKS):
+        raise ValueError("use 127.0.0.1 or a private IPv4 test address")
+    return str(address)
+
+
+def private_file(path):
+    return os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
+
+
+def provision(base, tenants):
+    if not 2 <= tenants <= MAX_TENANTS:
+        raise ValueError(f"use 2 to {MAX_TENANTS} tenants")
+    base.mkdir(mode=0o700)
+    with (
+        private_file(base / "manifest") as manifest,
+        private_file(base / "accounts") as accounts,
+    ):
+        for i in range(tenants):
+            token = secrets.token_hex(32).encode("ascii")
+            accounts.write(token + b"\n")
+            manifest.write(f"{sha256(token).hexdigest()} fleet{i} client\n".encode())
+        probe = secrets.token_hex(32).encode("ascii")
+        with private_file(base / "probe.key") as key:
+            key.write(probe + b"\n")
+        manifest.write(f"{sha256(probe).hexdigest()} probe observer\n".encode())
+
+
+def credentials(path):
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as source:
+        info = os.fstat(source.fileno())
+        if not (
+            stat.S_ISREG(info.st_mode)
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_uid == os.geteuid()
+            and 130 <= info.st_size <= 65 * MAX_TENANTS
+        ):
+            raise ValueError("use an owner-only 0600 token file")
+        raw = source.read(info.st_size + 1)
+    rows = raw.splitlines(keepends=True)
+    if (
+        len(raw) != info.st_size
+        or len(set(rows)) != len(rows)
+        or not all(re.fullmatch(rb"[0-9a-f]{64}\n", row) for row in rows)
+    ):
+        raise ValueError("expected distinct test credentials, one per line")
+    return [row[:-1] for row in rows]
+
+
+class Endpoint:
+    def __init__(self, host, port, ca_file):
+        self.host = private_host(host)
+        if not 1024 <= port <= 65535:
+            raise ValueError("use a test listener on port 1024 to 65535")
+        self.port = port
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.tls.minimum_version = ssl.TLSVersion.TLSv1_3
+        self.tls.load_verify_locations(cafile=ca_file)
+
+    def exchange(self, packet, deadline):
+        with socket.create_connection(
+            (self.host, self.port), timeout=remaining(deadline)
+        ) as raw:
+            raw.settimeout(remaining(deadline))
+            with self.tls.wrap_socket(raw, server_hostname=self.host) as stream:
+                stream.settimeout(remaining(deadline))
+                stream.sendall(packet)
+                reply = bytearray()
+                while len(reply) <= profile.MAX_REPLY:
+                    stream.settimeout(remaining(deadline))
+                    block = stream.recv(min(65536, profile.MAX_REPLY + 1 - len(reply)))
+                    if not block:
+                        if not reply:
+                            raise ConnectionError("empty reply")
+                        return bytes(reply)
+                    reply.extend(block)
+                raise ValueError("oversized reply")
+
+
+class Refused(Exception):
+    pass
+
+
+class Workflow:
+    def __init__(self, endpoint, keys, run_id):
+        self.endpoint = endpoint
+        self.keys = keys
+        self.run_id = run_id
+
+    def run(self, index, due):
+        start = time.monotonic_ns()
+        samples = []
+        tenant = index % len(self.keys)
+        expires = due + 15 * SECOND
+        status = "ok"
+        units = 0
+
+        def call(label, command, expected=None, body=b"", *, neighbor=False, receive=0):
+            token = self.keys[(tenant + int(neighbor)) % len(self.keys)]
+            packet = token + b" " + command.encode("ascii") + b"\n" + body
+            before = time.monotonic_ns()
+            deadline = min(expires, before + 5 * SECOND)
+            try:
+                reply = self.endpoint.exchange(packet, deadline)
+                if time.monotonic_ns() > deadline:
+                    raise TimeoutError
+                if reply == b"ERR BUSY\n":
+                    raise Refused("rejected")
+                if reply == b"ERR FULL\n":
+                    raise Refused("quota")
+                if reply == b"ERR IO\n":
+                    raise OSError("backend unavailable")
+                if expected is None:
+                    return reply
+                header = expected.encode("ascii") + b"\n"
+                if not reply.startswith(header) or len(reply) != len(header) + receive:
+                    raise ValueError("unexpected response")
+                return reply[len(header) :]
+            finally:
+                samples.append((label, time.monotonic_ns() - before))
+
+        try:
+            units = profile.workflow(call, self.run_id, index, len(self.keys))
+            if time.monotonic_ns() > expires:
+                status = "workflow_timeout"
+        except TimeoutError:
+            status = "timeout"
+        except ssl.SSLCertVerificationError:
+            raise
+        except OSError:
+            status = "transport_or_io"
+        except Refused as reason:
+            status = str(reason)
+        except ValueError:
+            status = "mismatch"
+        return status, samples, start - due, time.monotonic_ns() - due, units
+
+
+class Totals:
+    def __init__(self):
+        self.outcomes = Counter()
+        self.failed_steps = Counter()
+        self.tenants = set()
+        self.units = 0
+        self.latency = array("Q")
+        self.lag = array("Q")
+        self.steps = defaultdict(lambda: array("Q"))
+
+    def record(self, tenant, result):
+        status, samples, lag, latency, units = result
+        self.outcomes[status] += 1
+        self.lag.append(lag)
+        self.latency.append(latency)
+        for label, duration in samples:
+            self.steps[label].append(duration)
+        if status == "ok":
+            self.units += units
+            self.tenants.add(tenant)
+        elif status == "workflow_timeout":
+            self.failed_steps["verification"] += 1
+        else:
+            self.failed_steps[samples[-1][0] if samples else "prepare"] += 1
+
+    def report(self, *, detail=False):
+        counts = self.outcomes
+        result = {
+            "scheduled": sum(counts.values()),
+            "ok": counts["ok"],
+            "tenant_successes": len(self.tenants),
+            "dropped": counts["scheduler_late"] + counts["queue_full"],
+            "failures": {k: count for k, count in counts.items() if k != "ok"},
+            "failed_steps": dict(self.failed_steps),
+            "commands": sum(map(len, self.steps.values())),
+            profile.UNIT: self.units,
+            "workflow_ms": distribution(self.latency),
+            "dispatch_ms": distribution(self.lag),
+        }
+        if detail:
+            result["steps"] = {
+                k: {"commands": len(v), "latency_ms": distribution(v)}
+                for k, v in sorted(self.steps.items())
+            }
+        return result
+
+
+def measure(options, endpoint, keys):
+    run_id = secrets.token_hex(12)
+    worker = Workflow(endpoint, keys, run_id)
+    total = Totals()
+    intervals = defaultdict(Totals)
+    offered = options.rate * options.seconds
+    if offered < len(keys):
+        raise ValueError("schedule at least one workflow per tenant")
+    limit = profile.MAX_PER_TENANT
+    if limit is not None and offered > len(keys) * limit:
+        raise ValueError(f"schedule at most {limit} workflows per tenant")
+
+    def collect(future):
+        index = pending.pop(future)
+        result = future.result()
+        for bucket in (total, intervals[index // (WINDOW * options.rate)]):
+            bucket.record(index % len(keys), result)
+
+    before = sessions(options.proxy_metrics) if options.proxy_metrics else None
+    with ThreadPoolExecutor(max_workers=options.workers) as pool:
+        pending = {}
+        cpu_start = time.process_time()
+        start = time.monotonic_ns()
+        for i in range(offered):
+            due = start + i * SECOND // options.rate
+            while (delay := due - time.monotonic_ns()) > 0:
+                time.sleep(delay / SECOND)
+            for future in tuple(pending):
+                if future.done():
+                    collect(future)
+            if time.monotonic_ns() - due > 50_000_000:
+                reason = "scheduler_late"
+            elif len(pending) >= 2 * options.workers:
+                reason = "queue_full"
+            else:
+                pending[pool.submit(worker.run, i, due)] = i
+                continue
+            total.outcomes[reason] += 1
+            intervals[i // (WINDOW * options.rate)].outcomes[reason] += 1
+        for future in as_completed(tuple(pending)):
+            collect(future)
+    elapsed = (time.monotonic_ns() - start) / SECOND
+    cpu = time.process_time() - cpu_start
+    duration = max(elapsed, options.seconds)
+    after = sessions(options.proxy_metrics) if before else None
+    report = total.report(detail=True)
+    report.update(
+        service=profile.SCHEMA,
+        run_id=run_id,
+        tenants=len(keys),
+        transport="TLS 1.3",
+        scheduled_seconds=options.seconds,
+        rate_per_second=options.rate,
+        workers=options.workers,
+        elapsed_seconds=round(elapsed, 6),
+        client_cpu_seconds=round(cpu, 6),
+        attempted_commands_per_second=round(report["commands"] / duration, 3),
+        verified_per_second=round(report["ok"] / duration, 3),
+        verified_bytes_per_second=round(total.units / duration, 3),
+        intervals=[
+            {"start_second": WINDOW * i, **bucket.report()}
+            for i, bucket in sorted(intervals.items())
+        ],
+    )
+    passed = report["scheduled"] == report["ok"] == offered and len(
+        total.tenants
+    ) == len(keys)
+    if before:
+        routed = {name: after[name] - before[name] for name in before}
+        report["routed_sessions"] = routed
+        passed = (
+            passed
+            and min(routed.values()) > 0
+            and sum(routed.values()) == report["commands"]
+        )
+    report["passed"] = passed
+    return report
+
+
+def local(options):
+    sys.path.insert(0, str(ROOT / "cluster"))
+    sys.path.insert(0, str(ROOT / "tests"))
+    from edge import proxy
+    from lab import database
+    from stack import LANGUAGES, LIMIT, Stack
+
+    with database(profile.SCHEMA, LIMIT) as lab, ExitStack() as cleanup:
+        app = Stack(lab, cleanup)
+        private = lab.base / "credentials"
+        provision(private, options.tenants)
+        app.manifest = private / "manifest"
+        app.probe = private / "probe.key"
+        app.accounts = private / "accounts"
+        for name in LANGUAGES:
+            app.start_node(name)
+        app.start_routing()
+        with proxy(lab.base, app.front) as port:
+            options.proxy_metrics = app.traffic
+            endpoint = Endpoint("127.0.0.1", port, lab.base / "server.crt")
+            return measure(options, endpoint, credentials(app.accounts))
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    setup = modes.add_parser("provision")
+    setup.add_argument("--directory", type=Path, required=True)
+    local_run = modes.add_parser("local")
+    external = modes.add_parser("run")
+    external.add_argument("--host", required=True)
+    external.add_argument("--port", type=int, required=True)
+    external.add_argument("--ca-file", type=Path, required=True)
+    external.add_argument("--accounts", type=Path, required=True)
+    external.add_argument(
+        "--proxy-metrics", type=int, help="local HAProxy exporter port"
+    )
+    for mode in (setup, local_run):
+        mode.add_argument("--tenants", type=int, required=True)
+    for mode in (local_run, external):
+        mode.add_argument("--seconds", type=int, required=True)
+        mode.add_argument(
+            "--rate", type=int, required=True, help="workflow starts per second"
+        )
+        mode.add_argument("--workers", type=int, default=16)
+
+    opts = parser.parse_args()
+    try:
+        if opts.mode == "provision":
+            provision(opts.directory, opts.tenants)
+            return 0
+        if not (
+            1 <= opts.workers <= 64
+            and 1 <= opts.seconds <= 3600
+            and 1 <= opts.rate <= 500
+            and opts.rate * opts.seconds <= 250000
+        ):
+            parser.error(
+                "use 1–64 workers, 1–3600 seconds, 1–500 workflows/s, at most 250,000 arrivals"
+            )
+        if opts.mode == "local":
+            report = local(opts)
+        else:
+            if (
+                opts.proxy_metrics is not None
+                and not 1024 <= opts.proxy_metrics <= 65535
+            ):
+                parser.error("invalid proxy metrics port")
+            endpoint = Endpoint(opts.host, opts.port, opts.ca_file)
+            report = measure(opts, endpoint, credentials(opts.accounts))
+        print(json.dumps(report, sort_keys=True), flush=True)
+        return int(not report["passed"])
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
