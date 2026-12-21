@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from observations import complete, probes, record, routes
-from paired import Pair, overlap
+from paired import Pair, PeerUnavailable, overlap
 
 
 class Evidence(unittest.TestCase):
@@ -31,7 +31,10 @@ class Evidence(unittest.TestCase):
             overlap([0, 9, 10], [0, 11, 10])
 
     def test_commands_with_large_overhead_fail_closed(self):
-        participants = [Pair(self.base, name) for name in ("transfer", "directory")]
+        participants = [
+            Pair(self.base, name, scenario="ingress")
+            for name in ("transfer", "directory")
+        ]
         options = SimpleNamespace(tenants=50, seconds=10, rate=5, workers=16)
 
         def delayed(_):
@@ -44,14 +47,73 @@ class Evidence(unittest.TestCase):
                 self.assertFalse(report["passed"])
                 self.assertAlmostEqual(report["overlap_lower_bound_seconds"], 8.6)
 
+    def test_failed_drain_retains_measurements_and_blocks_restore(self):
+        pair = Pair(self.base, "transfer", scenario="ingress")
+        options = SimpleNamespace(tenants=50, seconds=10, rate=5, workers=16)
+        result = {"passed": True, "elapsed_seconds": 10, "ok": 50}
+        with patch.object(pair, "meet", side_effect=[None, PeerUnavailable("drain")]):
+            report = pair.concurrent(options, lambda _: (result, (1, 12)))
+        pair.finish({"workload": report})
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["ok"], 50)
+        self.assertEqual(report["pair_error"], "drain")
+        self.assertNotIn("overlap_lower_bound_seconds", report)
+        self.assertTrue((pair.local / "failed").is_file())
+
+    def test_mismatched_drills_cannot_acknowledge_each_other(self):
+        a = Pair(self.base, "transfer", scenario="ingress")
+        b = Pair(self.base, "directory", scenario="writer")
+        for peer in (a, b):
+            with self.assertRaisesRegex(PeerUnavailable, "scenarios differ"):
+                peer.meet("ready-4800-120-40-16", timeout=1)
+            self.assertFalse(list(peer.local.glob("ack-*")))
+
+    def test_guest_pair_binds_the_fault_and_configuration(self):
+        from partition import pair_scenario
+
+        names = {
+            pair_scenario(
+                SimpleNamespace(
+                    power_loss=power_loss,
+                    reference=reference,
+                    screen=screen,
+                    image=Path(image),
+                )
+            )
+            for power_loss in (False, True)
+            for reference in (False, True)
+            for screen in (False, True)
+            for image in ("disk.raw", "disk.qcow2")
+        }
+        self.assertEqual(len(names), 16)
+        self.assertTrue(names.isdisjoint({"ingress", "writer"}))
+
     def test_stale_marker(self):
-        a = Pair(self.base, "transfer")
-        b = Pair(self.base, "directory")
-        (b.local / "start.dead").touch()
+        a = Pair(self.base, "transfer", scenario="ingress")
+        b = Pair(self.base, "directory", scenario="ingress")
+        (b.local / "ingress-start.dead").touch()
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             a.meet("start", timeout=0.1)
         with self.assertRaises(FileExistsError):
-            Pair(self.base, "transfer")
+            Pair(self.base, "transfer", scenario="ingress")
+
+    def test_sample_gap_is_checked_before_rounding(self):
+        done = Event()
+        done.set()
+        for gap, valid in ((2.5, True), (2.5004, False)):
+            with patch("observations.time.monotonic", side_effect=[0, gap, gap, gap]):
+                summary = record(self.base / str(gap), lambda: {}, done)
+            sources = dict.fromkeys(
+                ("host", "replication", "probes", "routes"), summary
+            )
+            self.assertEqual(complete(sources, 1), valid)
+
+    def test_challenge_without_scenario_is_rejected(self):
+        a = Pair(self.base, "transfer", scenario="ingress")
+        a.peer.mkdir()
+        (a.peer / "ingress-start.unknown").touch()
+        with self.assertRaisesRegex(PeerUnavailable, "missing peer scenario"):
+            a.meet("start", timeout=1)
 
     def test_missing_sampler(self):
         sample = {"errors": 0, "samples": 10, "max_gap_s": 1}
@@ -67,7 +129,9 @@ class Evidence(unittest.TestCase):
         import partition
 
         peer = "directory" if partition.SCHEMA == "transfer" else "transfer"
-        Pair(self.base, peer).finish({"workload": {"passed": False}})
+        Pair(self.base, peer, scenario="guest-partition-tuned-qcow2-sustained").finish(
+            {"workload": {"passed": False}}
+        )
         local = {"workload": {"passed": True}, "restore": {"verified": ["standby"]}}
         argv = [
             "partition.py",
@@ -96,8 +160,8 @@ class Evidence(unittest.TestCase):
         self.assertIn("peer unavailable", reported["pair_error"])
 
     def test_two_labs(self):
-        a = Pair(self.base, "transfer")
-        b = Pair(self.base, "directory")
+        a = Pair(self.base, "transfer", scenario="ingress")
+        b = Pair(self.base, "directory", scenario="ingress")
         with ThreadPoolExecutor(2) as pool:
             jobs = [pool.submit(p.meet, "start", 2) for p in (a, b)]
             for job in jobs:
@@ -107,7 +171,7 @@ class Evidence(unittest.TestCase):
             b.meet("complete", timeout=2)
 
     def test_screen_stops_on_invalid_measurement(self):
-        a = Pair(self.base, "transfer")
+        a = Pair(self.base, "transfer", scenario="ingress")
         options = SimpleNamespace(rate=5, workers=16)
         with (
             patch.object(a, "meet") as meet,

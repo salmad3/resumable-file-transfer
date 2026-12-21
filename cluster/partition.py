@@ -320,7 +320,7 @@ def workload(options, guest, app, private, writer):
     progress("starting the TLS workload from a fourth guest")
     base = app.lab.base
     with ExitStack() as resources:
-        ingress = resources.enter_context(proxy(base, app.front, unix=True))
+        ingress = resources.enter_context(proxy(base, app.stream, unix=True))
         guest.run("mkdir -m 700 bench")
         for file in ["fleet", "fleet_profile", "sustain", "traffic", "workload"]:
             script = ROOT / "bench" / (file + ".py")
@@ -355,7 +355,7 @@ def measure(options, guest, writer, app):
         if folder:
             log = resources.enter_context((folder / "client.log").open("x"))
             command += " --checkpoint-stderr"
-        with observe(folder, writer, app) as samples:
+        with observe(folder, writer, app, storage="guest") as samples:
             start = time.monotonic()
             result = subprocess.run(
                 [*guest.ssh(), command],
@@ -375,7 +375,15 @@ def measure(options, guest, writer, app):
         report = json.loads(result.stdout)
         if samples:
             report["observations"] = samples
-        if result.returncode or (folder and not complete(samples, options.seconds)):
+        report["observations_verified"] = bool(folder) and complete(
+            samples, options.seconds
+        )
+        if (
+            result.returncode
+            or not report["metrics_verified"]
+            or report.get("timed_replies") != report["commands"]
+            or (folder and not report["observations_verified"])
+        ):
             report["passed"] = False
         return report, (start, end)
 
@@ -426,6 +434,7 @@ def exercise(options, base, cleanup):
             PGDATABASE="postgres",
             PGPORT="5432",
             PGPASSWORD=hosts.password,
+            DB_SESSIONS="8" if not options.reference else "32",
         ),
     )
     app = Stack(lab, cleanup)
@@ -437,11 +446,34 @@ def exercise(options, base, cleanup):
         manifest.writelines(rows[:-1])
     for name in LANGUAGES:
         app.start_node(name)
-    app.start_routing()
+    app.start_routing(local_stream=not options.reference)
     state = Scenario(app)
     state.prepare()
     report = {
         "guests": len(vms),
+        "guest_memory_mib": a.memory,
+        "replication_mtu": a.data_mtu,
+        "guest_disk": "apfs-raw" if options.image.suffix == ".raw" else "qcow2",
+        "ssh_cipher": "auto" if options.reference else "aes256-gcm@openssh.com",
+        "wal_buffers": hosts.a.query("SHOW wal_buffers"),
+        "wal_segment_size": hosts.a.query("SHOW wal_segment_size"),
+        "wal_init_zero": hosts.a.query("SHOW wal_init_zero"),
+        "wal_recycle": hosts.a.query("SHOW wal_recycle"),
+        "wal_receiver_status_interval": hosts.b.query(
+            "SHOW wal_receiver_status_interval"
+        ),
+        "commit_delay_us": int(
+            hosts.a.query("SELECT setting FROM pg_settings WHERE name='commit_delay'")
+        ),
+        "commit_siblings": int(hosts.a.query("SHOW commit_siblings")),
+        "dirty_bytes": int(a.run("cat /proc/sys/vm/dirty_bytes")),
+        "dirty_background_bytes": int(a.run("cat /proc/sys/vm/dirty_background_bytes")),
+        "routing": {
+            "ingress": "ssh-to-unix",
+            "handoff": "tcp" if options.reference else "unix",
+            "proxy_threads": "auto" if options.reference else 1,
+            "db_sessions_per_server": int(lab.env["DB_SESSIONS"]),
+        },
         "initial_free_mib": initial,
         "postgres": hosts.a.query("SHOW server_version"),
         "faults": faults(
@@ -467,6 +499,14 @@ def exercise(options, base, cleanup):
     report["final_free_mib"] = available_mib([b, c, client])
     lan.counters()
     return report
+
+
+def pair_scenario(options):
+    fault = "power-loss" if options.power_loss else "partition"
+    config = "reference" if options.reference else "tuned"
+    disk = "raw" if options.image.suffix == ".raw" else "qcow2"
+    mode = "screen" if options.screen else "sustained"
+    return f"guest-{fault}-{config}-{disk}-{mode}"
 
 
 def main():
@@ -495,6 +535,11 @@ def main():
         "--power-loss",
         action="store_true",
         help="kill the writer guest after an acknowledgment instead of isolating it",
+    )
+    parser.add_argument(
+        "--reference",
+        action="store_true",
+        help="restore the earlier memory, WAL, SSH, proxy and database pool settings",
     )
     options = parser.parse_args()
     if options.screen and (
@@ -530,7 +575,7 @@ def main():
             or options.pair.stat().st_uid != os.getuid()
         ):
             parser.error("use a private pair directory owned by the current user")
-        options.pair = Pair(options.pair, SCHEMA)
+        options.pair = Pair(options.pair, SCHEMA, scenario=pair_scenario(options))
         options.evidence = options.pair.local
     elif options.evidence:
         options.evidence.mkdir(mode=0o700)

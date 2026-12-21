@@ -17,7 +17,7 @@ inside PostgreSQL and checks the outcome on the surviving writer.
 | Mac | Controller, NGINX, HAProxy, monitor and three servers | Same | Same |
 
 Each Linux guest boots a separate kernel with a private writable disk,
-two virtual CPUs and 768 MiB of memory. The four disks share a read-only
+two virtual CPUs and 384 MiB of memory. The four disks share a read-only
 template and one physical storage device. The Mac runs the
 [Ethernet switch](../cluster/guests.py) and owns the QEMU processes.
 Each run checks the four boot IDs, pins fresh SSH host keys and binds the
@@ -25,13 +25,19 @@ Each run checks the four boot IDs, pins fresh SSH host keys and binds the
 loopback forwards outside the network under test.
 
 The benchmark client opens a TCP connection per command. An SSH reverse
-forward carries the TLS stream to a Unix socket on NGINX. NGINX routes
-over TCP to HAProxy and the native servers. The initial PostgreSQL
-tunnel runs through the client guest to A. After promotion, a dedicated
-SSH connection terminates on B itself. Its replacement targets C after
-the restore. Client traffic, counters and workload control each have a
-separate SSH connection. PostgreSQL uses SCRAM. Keep the test network
-private because the replication links carry unencrypted traffic.
+forward carries the TLS stream to a Unix socket on NGINX. A second Unix
+socket connects NGINX to HAProxy. HAProxy uses TCP to reach C, Go and
+Rust. The controller retains a separate TCP listener for its checks.
+The initial PostgreSQL tunnel runs through the client guest to A.
+After promotion, a dedicated SSH connection terminates on B itself.
+Its replacement targets C after the restore. Client traffic, counters
+and workload control each have a separate SSH connection. PostgreSQL
+uses SCRAM. Keep the test network private because the replication links
+carry unencrypted traffic.
+
+The small guests run a bounded payload profile. Its largest file is
+1 MiB plus 137 bytes. The 64 MiB object limit and the two concurrent
+digest slots need separate memory sizing before deployment.
 
 ## Build the guest image
 
@@ -69,6 +75,47 @@ guest, drops the default cluster, clears host keys and shuts down before
 flattening the image. Reuse that template for subsequent runs. Updating
 the Debian image or package index can change the installed patch version.
 
+### Choose a disk and guest configuration
+
+The default uses a writable qcow2 overlay for each guest. To test raw
+APFS clones, keep the template on the same APFS volume as the temporary
+directories under `/tmp`. Convert once and check the contents before
+booting any guests.
+
+```sh
+qemu-img convert -f qcow2 -O raw "$lab/template.qcow2" "$lab/template.raw"
+qemu-img compare -f qcow2 -F raw "$lab/template.qcow2" "$lab/template.raw"
+```
+
+With `--image "$lab/template.raw"`, QEMU gives each guest its own
+disk I/O thread and honors flushes with `cache=none`. If cloning fails,
+the controller stops the trial without writing to the template.
+On raw clones, PostgreSQL skips zero filling and recycling WAL segments.
+Reserve space for growth even when the initial files are sparse.
+
+The private Ethernet network uses a 9,000-byte MTU to carry large WAL
+transfers in fewer frames. The controller checks the data interface on
+every guest. The management interface retains its own MTU.
+
+The guest lab uses one HAProxy thread and eight database sessions per
+server. Guest writeback starts at 1 MiB of dirty data with an 8 MiB
+limit. PostgreSQL uses 8 MiB of WAL buffers, 64 MiB segments and a
+one-second standby status interval.
+The first committer can wait four milliseconds so concurrent transactions
+can share a log flush. A lone transaction pays the same delay.
+The database still requires `fsync`, full-page writes and synchronous
+replay. The SSH tunnels use AES-256-GCM.
+
+For a comparison, use `--reference` with the qcow2 template. This
+restores 768 MiB per guest, a 1,500-byte MTU, guest writeback defaults,
+automatic WAL buffer sizing, 16 MiB segments and no commit delay. It lets
+SSH select its cipher and HAProxy choose the thread count. It uses TCP
+between proxies and 32 database sessions per server.
+The same client instrumentation and gates run in both configurations.
+Both use the corrected one-second standby status interval.
+Changing these settings together cannot isolate the effect of one
+setting.
+
 ## Run the drill
 
 ```sh
@@ -77,10 +124,12 @@ python3 -B cluster/partition.py --image "$lab/template.qcow2" \
   --firmware "$lab/efi.fd" > "$lab/smoke.json"
 python3 -B cluster/partition.py --image "$lab/template.qcow2" \
   --firmware "$lab/efi.fd" --tenants 10000 --seconds 300 --rate 40 \
-  > "$lab/trial.json"
+  --evidence "$lab/observations" > "$lab/trial.json"
 ```
 
-Check the exit status before reading a result. The default run uses
+Use a fresh evidence directory for every measured trial. A smoke run
+without it reports `observations_verified: false` and cannot certify
+continuous health. Check the exit status before reading a result. The default run uses
 40 tenants and six seconds of traffic. The longer run uses the same
 fault sequence. Keep credentials, disks and console logs out of version
 control. The controller discards the guests on exit and prints the
@@ -138,7 +187,8 @@ the candidate and witness, promote B and wait for C to apply writes
 synchronously. Check `writer_exit_before_decision` and all four receipts
 in `confirmed_before_cut`. The recovery timers start just before the
 kill. Here `fence_ms` covers confirmation of an earlier exit. The drill
-never restarts A from its old disk. This cut checks an acknowledged\nwrite. Use the default partition to interrupt writes during commit.
+never restarts A from its old disk. This cut checks an acknowledged
+write. Use the default partition to interrupt writes during commit.
 
 In the [paired guest crash](../bench/concurrent.json), the controller
 verified a read after 11.63 seconds and writes through C, Go and Rust

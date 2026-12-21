@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager
@@ -28,8 +29,27 @@ def wait_for(predicate, description, seconds=20):
     raise TimeoutError(description)
 
 
+def check_access(schema, limit, query):
+    """Check the actual API role, including its inherited table rights."""
+    statement = f"SELECT result FROM {schema}.apply('tenant','actor',%d,'STAT ' || repeat('a', 64),'')"
+    assert query(statement % limit) == "ERR IO"
+    assert (
+        query("SET synchronous_commit=remote_apply; " + statement % (limit + 1))
+        == "ERR IO"
+    )
+    assert (
+        query(
+            "SELECT bool_or(has_table_privilege(current_user, c.oid, "
+            "'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')) "
+            f"FROM pg_class c WHERE c.relnamespace = '{schema}'::regnamespace AND c.relkind='r'"
+        )
+        == "f"
+    )
+
+
 class Node:
-    def __init__(self, base, name):
+    def __init__(self, base, name, *, group_commit=False):
+        self.group_commit = group_commit
         self.path = base / name
         self.name = name
         self.log = base / (name + ".log")
@@ -42,13 +62,13 @@ class Node:
             args, env=self.env, check=True, timeout=60, stdout=subprocess.DEVNULL
         )
 
-    def query(self, statement, *, api=False):
+    def query(self, statement, *, api=False, timeout=8):
         env = self.env if not api else dict(self.env, PGUSER="service")
         return subprocess.check_output(
             ["psql", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c", statement],
             env=env,
             text=True,
-            timeout=8,
+            timeout=timeout,
         ).strip()
 
     def ctl(self, action, *options):
@@ -105,7 +125,13 @@ wal_level = replica
 wal_keep_size = '256MB'
 hot_standby = on
 synchronous_standby_names = '{downstream}'
-wal_receiver_status_interval = '100ms'
+wal_buffers = '8MB'
+commit_delay = {4000 if self.group_commit else 0}
+commit_siblings = {0 if self.group_commit else 5}
+track_wal_io_timing = on
+wal_receiver_status_interval = '1s'
+wal_init_zero = {"off" if sys.platform == "darwin" else "on"}
+wal_recycle = {"off" if sys.platform == "darwin" else "on"}
 wal_retrieve_retry_interval = '250ms'
 log_min_messages = warning
 log_min_error_statement = panic
@@ -131,10 +157,12 @@ log_parameter_max_length_on_error = 0
 
 
 class Lab:
-    def __init__(self, base):
+    def __init__(self, base, *, group_commit=False):
         self.base = base
         self.writer = base / "writer"
-        self.a, self.b, self.c = [Node(base, name) for name in "abc"]
+        self.a, self.b, self.c = [
+            Node(base, name, group_commit=group_commit) for name in "abc"
+        ]
         self.env = dict(
             ENV,
             PGHOST=str(self.writer),
@@ -175,24 +203,7 @@ class Lab:
             "cascading standby",
         )
         self.route(self.a)
-        statement = f"SELECT result FROM {schema}.apply('tenant','actor',%d,'STAT ' || repeat('a', 64),'')"
-        # A local commit setting or a mismatched quota must fail before parsing.
-        assert self.a.query(statement % limit, api=True) == "ERR IO"
-        assert (
-            self.a.query(
-                "SET synchronous_commit=remote_apply; " + statement % (limit + 1),
-                api=True,
-            )
-            == "ERR IO"
-        )
-        assert (
-            self.a.query(
-                f"SELECT bool_or(has_table_privilege(current_user, c.oid, 'SELECT,INSERT,UPDATE,DELETE')) "
-                f"FROM pg_class c WHERE c.relnamespace = '{schema}'::regnamespace AND c.relkind='r'",
-                api=True,
-            )
-            == "f"
-        )
+        check_access(schema, limit, lambda sql: self.a.query(sql, api=True))
 
     def failover(self, while_fenced):
         # Only safe here because we can fence the old writer locally. A
@@ -207,9 +218,9 @@ class Lab:
 
 
 @contextmanager
-def database(schema, limit):
+def database(schema, limit, *, group_commit=False):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-        lab = Lab(Path(tmp))
+        lab = Lab(Path(tmp), group_commit=group_commit)
         try:
             lab.start(schema, limit)
             yield lab

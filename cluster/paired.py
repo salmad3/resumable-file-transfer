@@ -25,13 +25,18 @@ def overlap(a, b):
 
 
 class Pair:
-    def __init__(self, folder, service):
+    def __init__(self, folder, service, *, scenario):
+        self.scenario = scenario
         self.local = folder / service
         self.peer = folder / ("transfer" if service == "directory" else "directory")
         self.local.mkdir(mode=0o700)
+        (self.local / f"scenario.{scenario}").touch(exist_ok=False)
 
     def meet(self, name, timeout=180):
         # A stale peer marker cannot acknowledge a fresh random challenge.
+        # Different drills can schedule identical traffic. Bind every
+        # challenge and acknowledgment to the intended fault and topology.
+        name = f"{self.scenario}-{name}"
         challenge = secrets.token_hex(16)
         (self.local / f"{name}.{challenge}").touch(exist_ok=False)
         limit = monotonic() + timeout
@@ -40,9 +45,16 @@ class Pair:
             if (self.peer / "failed").exists() or monotonic() >= limit:
                 raise PeerUnavailable(f"peer unavailable at {name}")
             if not replied:
+                if any(
+                    p.name != f"scenario.{self.scenario}"
+                    for p in self.peer.glob("scenario.*")
+                ):
+                    raise PeerUnavailable("paired scenarios differ")
                 markers = list(self.peer.glob(f"{name}.*"))
                 if len(markers) > 1:
                     raise RuntimeError("ambiguous peer")
+                if markers and not (self.peer / f"scenario.{self.scenario}").is_file():
+                    raise PeerUnavailable("missing peer scenario")
                 if markers:
                     (self.local / f"ack-{markers[0].name}").touch(exist_ok=False)
                     replied = True
@@ -74,7 +86,14 @@ class Pair:
         with (self.local / f"window-{name}").open("x") as f:
             json.dump(window, f, allow_nan=False)
         # Keep restoration traffic out of both timed runs.
-        self.meet(f"drained-{name}", timeout=options.seconds + 120)
+        try:
+            self.meet(f"drained-{name}", timeout=options.seconds + 120)
+        except PeerUnavailable as error:
+            # The client and samplers finished. Preserve their measurements
+            # even if the peer exited before confirming the drain.
+            report["passed"] = False
+            report["pair_error"] = str(error)
+            return report
         bounds = json.loads((self.peer / f"window-{name}").read_text())
         seconds = overlap(window, bounds)
         report["overlap_lower_bound_seconds"] = round(seconds, 6)

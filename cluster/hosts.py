@@ -7,7 +7,7 @@ from ipaddress import IPv4Address
 
 from fence import Plan, Refused, Replica, _position
 from lab import SCHEMA as SCHEMA_FILE
-from lab import wait_for
+from lab import check_access, wait_for
 from scenario import SCHEMA
 from stack import LIMIT
 
@@ -32,16 +32,17 @@ class Node:
         ):
             raise Refused("guest binding changed")
 
-    def run(self, command, data="", timeout=10):
+    def command(self, command):
         self.check_identity()
-        return self.guest.run(
+        return (
             f"sudo -n -u postgres env -i PATH={BIN}:/usr/bin:/bin "
             f"PGDATA={self.data} PGHOST={self.data} PGPORT=5432 PGUSER=postgres PGDATABASE=postgres "
             "PGOPTIONS='-c synchronous_commit=local -c statement_timeout=5000' "
-            f"sh -ceu {shlex.quote('umask 077; ' + command)}",
-            data=data,
-            timeout=timeout,
+            f"sh -ceu {shlex.quote('umask 077; ' + command)}"
         )
+
+    def run(self, command, data="", timeout=10):
+        return self.guest.run(self.command(command), data=data, timeout=timeout)
 
     def query(self, sql):
         return self.run("psql -XAtqw -v ON_ERROR_STOP=1", sql + "\n")
@@ -54,10 +55,18 @@ port = 5432
 shared_buffers = '24MB'
 max_connections = 125
 wal_level = replica
+track_wal_io_timing = on
+wal_buffers = '{self.guest.wal_buffers}'
+# Share log flushes across the concurrent connections. Commit still
+# returns only after replay. The clock includes this wait.
+commit_delay = {0 if self.guest.reference else 4000}
+commit_siblings = {5 if self.guest.reference else 0}
 wal_keep_size = '128MB'
 hot_standby = on
 synchronous_standby_names = '{downstream.name if downstream else ""}'
-wal_receiver_status_interval = '200ms'
+wal_receiver_status_interval = '1s'
+wal_init_zero = {"off" if self.guest.raw_disk and not self.guest.reference else "on"}
+wal_recycle = {"off" if self.guest.raw_disk and not self.guest.reference else "on"}
 wal_retrieve_retry_interval = '250ms'
 wal_sender_timeout = '5s'
 wal_receiver_timeout = '5s'
@@ -98,7 +107,8 @@ log_parameter_max_length_on_error = 0
         else:
             self.run(
                 'initdb -D "$PGDATA" --auth-local=peer --auth-host=reject '
-                "--no-locale -E UTF8 --data-checksums",
+                "--no-locale -E UTF8 --data-checksums "
+                + ("--wal-segsize=16" if self.guest.reference else "--wal-segsize=64"),
                 timeout=60,
             )
         self.run('cat > "$PGDATA/pg_hba.conf"', hba)
@@ -158,6 +168,11 @@ class Hosts:
         wait_for(lambda: self.a.synchronous(self.b), "B did not synchronize with A")
         self.c.start(source=self.b, password=c_pass)
         wait_for(lambda: self.replica(self.c.id).streaming, "C did not connect to B")
+        check_access(
+            SCHEMA,
+            LIMIT,
+            lambda sql: self.a.query("SET SESSION AUTHORIZATION service; " + sql),
+        )
 
     def writer_healthy(self):
         # A rejecting connections is still reachable. Only pg_isready's
