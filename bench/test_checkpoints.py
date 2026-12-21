@@ -296,6 +296,7 @@ class CheckpointTests(unittest.TestCase):
             patch("fleet.time", clock),
             patch("fleet.wait", side_effect=wait),
             patch("fleet.ThreadPoolExecutor") as pool,
+            patch("fleet.prepare_workers"),
         ):
             pool.return_value.__enter__.return_value = executor
             report = fleet.measure(self.options, None, KEYS)

@@ -130,7 +130,21 @@ class Loopback(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "oversized"):
                         endpoint.exchange(b"x", deadline)
                 else:
-                    self.assertEqual(endpoint.exchange(b"x", deadline), data)
+                    response = endpoint.exchange(b"x", deadline)
+                    self.assertEqual(response, data)
+                    self.assertEqual(len(response.phases), 3)
+                    self.assertTrue(all(t >= 0 for t in response.phases))
+                    samples = fleet.Samples()
+                    samples.phases.append(response.phases)
+                    samples.append(("reply", sum(response.phases)))
+                    totals = fleet.Totals()
+                    totals.record(0, ("ok", samples, 0, sum(response.phases), 1))
+                    report = totals.report()
+                    self.assertEqual(report["timed_replies"], 1)
+                    self.assertEqual(
+                        set(report["command_phase_ms"]),
+                        {"tls", "connect", "request_reply"},
+                    )
                 thread.result()
 
 
@@ -175,6 +189,7 @@ class Scheduling(unittest.TestCase):
         with (
             patch("fleet.time", Clock()),
             patch("fleet.ThreadPoolExecutor") as executor,
+            patch("fleet.prepare_workers"),
             patch("fleet.as_completed", side_effect=iter),
         ):
             # Hold both submitted jobs in the queue until the drain.
@@ -185,11 +200,25 @@ class Scheduling(unittest.TestCase):
             executor.return_value.__enter__.return_value.submit.side_effect = jobs
             return fleet.measure(options, None, KEYS)
 
+    def test_unavailable_worker_aborts_before_the_clock(self):
+        options = SimpleNamespace(rate=2, seconds=1, workers=2, proxy_metrics=None)
+        with (
+            patch("fleet.Barrier") as barrier,
+            patch.object(fleet.Checkpoints, "start") as start,
+            patch.object(fleet.Workflow, "run") as run,
+            self.assertRaises(fleet.WorkerStartupError),
+        ):
+            barrier.return_value.wait.side_effect = fleet.BrokenBarrierError
+            fleet.measure(options, None, KEYS)
+        start.assert_not_called()
+        run.assert_not_called()
+
     def test_queue_drops_fail_the_run(self):
         report = self.backlog(3)
         self.assertFalse(report["passed"])
         self.assertEqual(report["scheduled"], 3)
         self.assertEqual(report["failures"], {"queue_full": 1})
+        self.assertEqual(report["first_miss"]["queue_full"]["pending"], 2)
 
     def test_invalid_certificate_stops_the_trial(self):
         endpoint = Mock()
@@ -229,6 +258,9 @@ class Scheduling(unittest.TestCase):
         self.assertFalse(report["passed"])
         self.assertEqual((report["ok"], report["scheduled"]), (1, 2))
         self.assertEqual(report["failures"], {"scheduler_late": 1})
+        self.assertEqual(report["arrival_delay_samples"], 2)
+        self.assertEqual(report["arrival_delay_ms"]["max"], 51)
+        self.assertEqual(report["first_miss"]["scheduler_late"]["index"], 1)
         self.assertEqual(report["intervals"][0]["dropped"], 1)
 
     def test_rejections_and_unknown_outcomes_are_distinct(self):

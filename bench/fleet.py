@@ -18,6 +18,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, nullcontext
 from hashlib import sha256
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError
 
 import fleet_profile as profile
 from sustain import SECOND, distribution, remaining
@@ -84,6 +85,12 @@ def credentials(path):
     return [row[:-1] for row in rows]
 
 
+class TimedReply(bytes):
+    """A complete reply with timings from the thread that received it."""
+
+    phases: tuple[int, int, int]
+
+
 class Endpoint:
     def __init__(self, host, port, ca_file):
         self.host = private_host(host)
@@ -94,12 +101,28 @@ class Endpoint:
         self.tls.minimum_version = ssl.TLSVersion.TLSv1_3
         self.tls.load_verify_locations(cafile=ca_file)
 
+    def _connect(self, deadline):
+        # private_host has already validated the numeric IPv4 address.
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            # TLS 1.3 sends the client Finished and the request separately.
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(remaining(deadline))
+            sock.connect((self.host, self.port))
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
     def exchange(self, packet, deadline):
-        with socket.create_connection(
-            (self.host, self.port), timeout=remaining(deadline)
-        ) as raw:
+        start = time.monotonic_ns()
+        with self._connect(deadline) as raw:
+            connected = time.monotonic_ns()
             raw.settimeout(remaining(deadline))
             with self.tls.wrap_socket(raw, server_hostname=self.host) as stream:
+                if stream.version() != "TLSv1.3" or stream.session_reused:
+                    raise ssl.SSLError("expected a fresh TLS 1.3 handshake")
+                secured = time.monotonic_ns()
                 stream.settimeout(remaining(deadline))
                 stream.sendall(packet)
                 reply = bytearray()
@@ -109,7 +132,13 @@ class Endpoint:
                     if not block:
                         if not reply:
                             raise EmptyReply("empty reply")
-                        return bytes(reply)
+                        response = TimedReply(reply)
+                        response.phases = (
+                            connected - start,
+                            secured - connected,
+                            time.monotonic_ns() - secured,
+                        )
+                        return response
                     reply.extend(block)
                 raise ValueError("oversized reply")
 
@@ -150,8 +179,14 @@ class Samples(list):
 
     io_cause = None
 
+    def __init__(self):
+        super().__init__()
+        self.phases = []
+
 
 class Workflow:
+    observe_reply = None
+
     def __init__(self, endpoint, keys, run_id):
         self.endpoint = endpoint
         self.keys = keys
@@ -172,8 +207,15 @@ class Workflow:
             deadline = min(expires, before + 5 * SECOND)
             try:
                 reply = self.endpoint.exchange(packet, deadline)
-                if time.monotonic_ns() > deadline:
+                late = time.monotonic_ns() > deadline
+                # An audit can retain evidence of a late reply. It cannot
+                # change the deadline verdict or issue a second request.
+                if self.observe_reply is not None:
+                    self.observe_reply(index, label, expected, reply)
+                if late:
                     raise TimeoutError
+                if isinstance(reply, TimedReply):
+                    samples.phases.append(reply.phases)
                 if reply == b"ERR BUSY\n":
                     raise Refused("rejected")
                 if reply == b"ERR FULL\n":
@@ -217,6 +259,7 @@ class Totals:
         self.latency = array("Q")
         self.lag = array("Q")
         self.steps = defaultdict(lambda: array("Q"))
+        self.phases = {name: array("Q") for name in ("connect", "tls", "request_reply")}
 
     def record(self, tenant, result):
         status, samples, lag, latency, units = result
@@ -225,6 +268,10 @@ class Totals:
             self.io_causes[samples.io_cause] += 1
         self.lag.append(lag)
         self.latency.append(latency)
+        if isinstance(samples, Samples):
+            for row in samples.phases:
+                for values, ns in zip(self.phases.values(), row, strict=True):
+                    values.append(ns)
         for label, duration in samples:
             self.steps[label].append(duration)
         if status == "ok":
@@ -256,6 +303,11 @@ class Totals:
             "workflow_ms": distribution(self.latency),
             "dispatch_ms": distribution(self.lag),
         }
+        if self.phases["connect"]:
+            result["timed_replies"] = len(self.phases["connect"])
+            result["command_phase_ms"] = {
+                name: distribution(values) for name, values in self.phases.items()
+            }
         if detail:
             result["steps"] = {
                 k: {"commands": len(v), "latency_ms": distribution(v)}
@@ -348,9 +400,28 @@ def measure(options, endpoint, keys):
         return schedule(options, worker, total, intervals, progress)
 
 
+class WorkerStartupError(RuntimeError):
+    """The fixed client pool was unavailable before the first slot."""
+
+
+def prepare_workers(pool, count):
+    """Start the entire fixed pool without sending any warmup traffic."""
+    # An idle thread cannot satisfy a second slot until every worker
+    # exists. A failed start must abort the trial before its first arrival.
+    ready = Barrier(count, timeout=5)
+    jobs = [pool.submit(ready.wait) for _ in range(count)]
+    try:
+        for job in jobs:
+            job.result()
+    except BrokenBarrierError as error:
+        raise WorkerStartupError("worker startup timed out") from error
+
+
 def schedule(options, worker, total, intervals, progress):
     offered = options.rate * options.seconds
     keys = worker.keys
+    arrivals = array("Q")
+    misses = {}
 
     def collect(future):
         result = future.result()
@@ -367,6 +438,7 @@ def schedule(options, worker, total, intervals, progress):
         progress.emit("aborted", passed=False, metrics_error=f"initial_{error.reason}")
         raise
     with ThreadPoolExecutor(max_workers=options.workers) as pool:
+        prepare_workers(pool, options.workers)
         pending = {}
         cpu_start = time.process_time()
         start = progress.start(options, len(keys))
@@ -379,13 +451,21 @@ def schedule(options, worker, total, intervals, progress):
                     if future.done():
                         collect(future)
                 reason = None
-                if time.monotonic_ns() - due > 50_000_000:
+                lag = time.monotonic_ns() - due
+                if lag > 50_000_000:
                     reason = "scheduler_late"
                 elif len(pending) >= 2 * options.workers:
                     reason = "queue_full"
                 else:
                     pending[pool.submit(worker.run, i, due)] = i
+                arrivals.append(lag)
                 if reason:
+                    if reason not in misses:
+                        misses[reason] = {
+                            "index": i,
+                            "late_ns": lag,
+                            "pending": len(pending),
+                        }
                     total.outcomes[reason] += 1
                     intervals[i // (WINDOW * options.rate)].outcomes[reason] += 1
                 # Account for this arrival before writing a checkpoint.
@@ -415,6 +495,9 @@ def schedule(options, worker, total, intervals, progress):
         workers=options.workers,
         elapsed_seconds=round(elapsed, 6),
         client_cpu_seconds=round(cpu, 6),
+        first_miss=misses,
+        arrival_delay_ms=distribution(arrivals),
+        arrival_delay_samples=len(arrivals),
         attempted_commands_per_second=round(report["commands"] / duration, 3),
         verified_per_second=round(report["ok"] / duration, 3),
         verified_bytes_per_second=round(total.units / duration, 3),
