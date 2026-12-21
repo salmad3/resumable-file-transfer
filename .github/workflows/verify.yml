@@ -38,3 +38,39 @@ jobs:
         run: make edge
       - name: Check isolation across a thousand tenants
         run: make bench BENCH_ARGS="--tenants 1000 --headers 100 --rounds 1"
+
+  replicated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NGINX_STREAM_MODULE: /usr/lib/nginx/modules/ngx_stream_module.so
+      GOTOOLCHAIN: go1.27.4
+      RUSTUP_TOOLCHAIN: 1.99.1
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install replication and monitoring tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config libpq-dev postgresql-16 postgresql-client-16 prometheus nginx libnginx-mod-stream
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy
+      - name: Build HAProxy with the Prometheus exporter
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --retry 3 -O https://www.haproxy.org/download/3.2/src/haproxy-3.2.29.tar.gz
+          echo "3454c5c0149796ff08d32e7a74c29ad21a23ad67d2ba640ca6f3a31d323460b1  haproxy-3.2.29.tar.gz" | sha256sum -c -
+          tar -xzf haproxy-3.2.29.tar.gz
+          make -C haproxy-3.2.29 -j2 TARGET=linux-glibc USE_PROMEX=1
+          echo "$RUNNER_TEMP/haproxy-3.2.29" >> "$GITHUB_PATH"
+      - name: Exercise replay, promotion and load through all three servers
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            make verify-ha HA_ARGS="--tls --stall-seconds 30 --seconds 300 --rate 150"
+          else
+            make verify-ha HA_ARGS="--tls --seconds 15 --rate 50"
+          fi
+      - name: Check interrupted commits under sanitizers and the race detector
+        run: make instrument-ha SANITIZERS=address,undefined
