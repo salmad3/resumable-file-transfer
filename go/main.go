@@ -21,7 +21,6 @@ import (
 
 const (
 	workers      = 32
-	tenantLimit  = 8
 	socketBudget = 5 * time.Second
 	maxHeader    = 512
 )
@@ -87,22 +86,24 @@ func hexValid[T ~string | ~[]byte](s T, length int) bool {
 }
 
 type backend interface {
+	concurrency() int
 	handle(*request)
 	close()
 }
 
 type dispatcher struct {
-	accounts map[[32]byte]identity
-	headers  chan struct{}
-	jobs     chan *request
-	mu       sync.Mutex
-	active   []int
+	tenantLimit int
+	accounts    map[[32]byte]identity
+	headers     chan struct{}
+	jobs        chan *request
+	mu          sync.Mutex
+	active      []int
 }
 
 func (d *dispatcher) admit(r *request) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.active[r.tenant] >= tenantLimit {
+	if d.active[r.tenant] >= d.tenantLimit {
 		return false
 	}
 	select {
@@ -218,7 +219,7 @@ func (d *dispatcher) run(ctx context.Context, l net.Listener, s backend) error {
 	ctx, stop := context.WithCancel(ctx)
 	closeListener := context.AfterFunc(ctx, func() { l.Close() })
 	var headers, pool sync.WaitGroup
-	for range workers {
+	for range s.concurrency() {
 		pool.Go(func() { d.worker(s) })
 	}
 	defer func() {
@@ -286,7 +287,7 @@ func start(args []string) error {
 		return errors.New("could not initialize service")
 	}
 	defer svc.close()
-	d := dispatcher{accounts: accounts, active: make([]int, tenants), jobs: make(chan *request, queue), headers: make(chan struct{}, capacity)}
+	d := dispatcher{tenantLimit: svc.concurrency() / 4, accounts: accounts, active: make([]int, tenants), jobs: make(chan *request, queue), headers: make(chan struct{}, capacity)}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port})

@@ -53,6 +53,13 @@ func openBackend(root string, _ int, limit int) (backend, error) {
 		return nil, errors.New("invalid connection options")
 	}
 	cfg.MaxConns = workers
+	if raw, set := os.LookupEnv("DB_SESSIONS"); set {
+		budget, ok := decimal(raw, workers)
+		if !ok || budget < 4 {
+			return nil, errors.New("DB_SESSIONS must be between 4 and 32")
+		}
+		cfg.MaxConns = int32(budget)
+	}
 	// pgx normally dials a second connection to send CancelRequest after
 	// a timeout. That could release a synchronous commit before replication.
 	// Allow exactly one Unix dial per pool connection and let the server
@@ -100,6 +107,8 @@ func openBackend(root string, _ int, limit int) (backend, error) {
 	}
 	return &postgres{pool: pool, limit: int32(limit)}, nil
 }
+
+func (s *postgres) concurrency() int { return int(s.pool.Stat().MaxConns()) }
 
 func (s *postgres) close() { s.pool.Close() }
 

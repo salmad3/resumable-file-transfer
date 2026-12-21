@@ -67,7 +67,8 @@ func TestCanonicalNumbers(t *testing.T) {
 }
 
 func TestAdmissionCountsQueuedWork(t *testing.T) {
-	d := dispatcher{jobs: make(chan *request, tenantLimit+1), active: make([]int, 2)}
+	const tenantLimit = workers / 4
+	d := dispatcher{tenantLimit: tenantLimit, jobs: make(chan *request, tenantLimit+1), active: make([]int, 2)}
 	for range tenantLimit {
 		if !d.admit(&request{tenant: 0}) {
 			t.Fatal("rejected under quota")

@@ -19,7 +19,7 @@
 #include <time.h>
 #include <unistd.h>
 
-enum { WORKERS = 32, QUEUE = 1024, PER_TENANT = 8, HEADERS = 2048, TIMEOUT = 5000 };
+enum { WORKERS = 32, QUEUE = 1024, HEADERS = 2048, TIMEOUT = 5000 };
 
 typedef struct {
     int fd;
@@ -37,7 +37,7 @@ typedef struct {
 static volatile sig_atomic_t stopped;
 static pthread_mutex_t gate = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t available = PTHREAD_COND_INITIALIZER;
-static size_t head, queued, queue_limit, header_limit;
+static size_t head, queued, queue_limit, header_limit, tenant_limit;
 
 // Leave room for the listener, workers' sockets, directory handles and files.
 // Under descriptor pressure, shed new work before storage starts to fail.
@@ -62,7 +62,7 @@ static void stop(int sig) {
 
 static bool enqueue(const Header *h, size_t end, const Identity *id) {
     pthread_mutex_lock(&gate);
-    bool ok = queued < queue_limit && active[id->index] < PER_TENANT;
+    bool ok = queued < queue_limit && active[id->index] < tenant_limit;
     if (ok) {
         ++active[id->index];
         jobs[(head + queued) % QUEUE] = (Job){*h, end, id};
@@ -249,7 +249,7 @@ static bool serve(int listener) {
     return ok;
 }
 
-static bool start(uint16_t port) {
+static bool start(uint16_t port, size_t workers) {
     struct sockaddr_in addr = {
         .sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     socklen_t len = sizeof(addr);
@@ -271,12 +271,13 @@ static bool start(uint16_t port) {
         close(fd);
         return false;
     }
+    tenant_limit = workers / 4;
     pthread_t pool[WORKERS];
     size_t n = 0;
-    while (n < WORKERS && !pthread_create(&pool[n], NULL, worker, NULL))
+    while (n < workers && !pthread_create(&pool[n], NULL, worker, NULL))
         ++n;
     bool ok = false;
-    if (!pthread_sigmask(SIG_SETMASK, &oldmask, NULL) && n == WORKERS) {
+    if (!pthread_sigmask(SIG_SETMASK, &oldmask, NULL) && n == workers) {
         printf("READY %u\n", (unsigned)ntohs(addr.sin_port));
         if (fflush(stdout) == 0)
             ok = serve(fd);
@@ -308,15 +309,23 @@ int main(int argc, char **argv) {
         fputs("server needs a descriptor limit of at least 256\n", stderr);
         return 1;
     }
+    uint64_t workers = WORKERS;
+#ifdef WITH_POSTGRES
+    const char *budget = getenv("DB_SESSIONS");
+    if (budget && (!decimal(budget, WORKERS, &workers) || workers < 4)) {
+        fputs("DB_SESSIONS must be between 4 and 32\n", stderr);
+        return 2;
+    }
+#endif
     size_t tenants = auth_load(argv[2]);
     bool ok = false;
     if (tenants && (active = calloc(tenants, sizeof(*active)))) {
 #ifdef WITH_POSTGRES
         if (!strcmp(argv[3], "@postgres") && postgres_init((size_t)limit))
-            ok = start((uint16_t)port);
+            ok = start((uint16_t)port, (size_t)workers);
 #else
         if (strcmp(argv[3], "@postgres") && service_init(argv[3], tenants, (size_t)limit)) {
-            ok = start((uint16_t)port);
+            ok = start((uint16_t)port, (size_t)workers);
             service_destroy();
         }
 #endif

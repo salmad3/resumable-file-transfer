@@ -20,7 +20,6 @@ use std::{
 };
 
 const WORKERS: usize = 32;
-const PER_TENANT: usize = 8;
 
 struct Limits {
     queue: usize,
@@ -49,9 +48,9 @@ impl Limits {
 struct Permit(Arc<AtomicUsize>);
 
 impl Permit {
-    fn reserve(active: &Arc<AtomicUsize>) -> Option<Self> {
+    fn reserve(active: &Arc<AtomicUsize>, limit: usize) -> Option<Self> {
         // Only the listener adds work. Workers can only free capacity.
-        if active.load(Relaxed) >= PER_TENANT {
+        if active.load(Relaxed) >= limit {
             return None;
         }
         active.fetch_add(1, Relaxed);
@@ -147,6 +146,7 @@ struct Admission<'a> {
     manifest: &'a Manifest,
     queue: SyncSender<Job>,
     active: Vec<Arc<AtomicUsize>>,
+    tenant_limit: usize,
     counts: Counts,
 }
 
@@ -156,7 +156,7 @@ impl Admission<'_> {
             Ok(data) => data,
             Err(reason) => return self.counts.reject(pending.socket, reason),
         };
-        let Some(permit) = Permit::reserve(&self.active[id.tenant]) else {
+        let Some(permit) = Permit::reserve(&self.active[id.tenant], self.tenant_limit) else {
             return self.counts.reject(pending.socket, b"ERR BUSY\n");
         };
         let job = Job {
@@ -268,6 +268,17 @@ pub(crate) fn serve(
     stop: &AtomicBool,
 ) -> io::Result<()> {
     let limit = Limits::for_fds(getrlimit(Resource::Nofile).current.unwrap_or(u64::MAX))?;
+    #[cfg(feature = "postgres")]
+    let workers = match std::env::var_os("DB_SESSIONS") {
+        Some(raw) => raw
+            .to_str()
+            .and_then(|s| crate::decimal(s, WORKERS))
+            .filter(|n| *n >= 4)
+            .ok_or_else(|| io::Error::new(ErrorKind::InvalidInput, "invalid DB_SESSIONS"))?,
+        None => WORKERS,
+    };
+    #[cfg(not(feature = "postgres"))]
+    let workers = WORKERS;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
     listener.set_nonblocking(true)?;
     let (send, receive) = sync_channel(limit.queue);
@@ -278,12 +289,13 @@ pub(crate) fn serve(
         let mut admission = Admission {
             manifest,
             queue: send,
+            tenant_limit: workers / 4,
             active: (0..manifest.tenants)
                 .map(|_| Arc::new(AtomicUsize::new(0)))
                 .collect(),
             counts: Counts::default(),
         };
-        for _ in 0..WORKERS {
+        for _ in 0..workers {
             thread::Builder::new().spawn_scoped(scope, || worker(&queue, service))?;
         }
         writeln!(io::stdout(), "READY {}", listener.local_addr()?.port())?;
@@ -332,12 +344,13 @@ mod tests {
     #[test]
     fn releasing_a_job_returns_one_tenant_slot() {
         let active = Arc::new(AtomicUsize::new(0));
-        let mut permits: Vec<_> = (0..PER_TENANT)
-            .map(|_| Permit::reserve(&active).unwrap())
+        let limit = WORKERS / 4;
+        let mut permits: Vec<_> = (0..limit)
+            .map(|_| Permit::reserve(&active, limit).unwrap())
             .collect();
-        assert!(Permit::reserve(&active).is_none());
+        assert!(Permit::reserve(&active, limit).is_none());
         permits.pop();
-        assert!(Permit::reserve(&active).is_some());
+        assert!(Permit::reserve(&active, limit).is_some());
         drop(permits);
         assert_eq!(active.load(Relaxed), 0);
     }

@@ -1,12 +1,14 @@
 """Exercise replies around a real PostgreSQL synchronous commit boundary."""
 
 import os
+import secrets
+import select
 import socket
 import subprocess
 import sys
 import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
@@ -27,6 +29,11 @@ CREATE TABLE attempts(id integer);
 CREATE FUNCTION transfer.apply(text, text, integer, text, bytea)
 RETURNS TABLE(result text, payload bytea) LANGUAGE plpgsql AS $$
 BEGIN
+    IF $1 LIKE 'budget%' AND $2 = 'alice' THEN
+        PERFORM pg_advisory_xact_lock_shared(101);
+        RETURN QUERY SELECT 'ERR MISSING'::text, ''::bytea;
+        RETURN;
+    END IF;
     IF $1 <> 'alpha' OR $2 <> 'alice' OR $3 <> 4 OR $5 IS NULL
         OR current_setting('synchronous_commit') <> 'remote_apply' THEN
         RAISE EXCEPTION 'invalid binding or session configuration';
@@ -133,6 +140,97 @@ def delayed_write(server):
             return reply.read(513)
 
 
+def invalid_budgets(binary):
+    server = Server(binary=binary)
+    server.root = "@postgres"
+    with server.tmp:
+        for invalid in ("", "0", "3", "04", "33", "-1", "1x"):
+            result = subprocess.run(
+                [binary, "0", server.manifest, server.root, str(server.limit)],
+                env=dict(os.environ, DB_SESSIONS=invalid),
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            assert result.returncode > 0 and not result.stdout
+
+
+def wait_for_readers(expected, calls):
+    until = time.monotonic() + 2
+    query = "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted"
+    while int(sql(query)) != expected:
+        if any(f.done() for f in calls) or time.monotonic() >= until:
+            raise AssertionError(f"expected {expected} blocked database sessions")
+        time.sleep(0.01)
+
+
+def budget(binary, workers):
+    """Fill one tenant's allowance before saturating the database workers."""
+    cap = workers // 4
+    neighbors = workers - cap
+    accounts = [
+        (secrets.token_hex(32), f"budget{i}", "alice") for i in range(neighbors + 2)
+    ]
+    server = Server(binary=binary, accounts=accounts)
+    server.root = "@postgres"
+    with (
+        patch.dict(os.environ, DB_SESSIONS=str(workers)),
+        server,
+        ThreadPoolExecutor(workers + cap + 1) as pool,
+    ):
+        with subprocess.Popen(
+            ["psql", "-XAtqw", "-v", "ON_ERROR_STOP=1"],
+            text=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+        ) as gate:
+            gate.stdin.write("SELECT pg_advisory_lock(101);\n")
+            gate.stdin.flush()
+            try:
+                assert select.select([gate.stdout], [], [], 5)[0], "gate timed out"
+                assert gate.stdout.readline() == "\n"
+                owner = accounts[0][0]
+                calls = [
+                    pool.submit(server.request, READ, token=owner) for _ in range(cap)
+                ]
+                wait_for_readers(cap, calls)
+                assert server.request(READ, token=owner) == b"ERR BUSY\n"
+
+                calls.extend(
+                    pool.submit(server.request, READ, token=token)
+                    for token, _, _ in accounts[1:-1]
+                )
+                wait_for_readers(workers, calls)
+                # A new tenant can fill its allowance while every worker
+                # is blocked. Exactly one excess read must fail promptly.
+                queued = [
+                    pool.submit(server.request, READ, token=accounts[-1][0])
+                    for _ in range(cap + 1)
+                ]
+                done, pending = wait(queued, timeout=1, return_when=FIRST_COMPLETED)
+                assert len(done) == 1 and done.pop().result() == b"ERR BUSY\n"
+                calls.extend(pending)
+                time.sleep(0.1)
+                wait_for_readers(workers, calls)
+                # Count idle connections too. Exclude this query and
+                # the single psql connection that owns the gate.
+                sessions = sql("""
+                    SELECT count(*) - 1 FROM pg_stat_activity
+                    WHERE backend_type='client backend' AND pid <> pg_backend_pid()
+                """)
+                assert int(sessions) == workers
+                assert len(calls) == workers + cap and not any(f.done() for f in calls)
+            finally:
+                gate.stdin.close()
+                try:
+                    assert gate.wait(timeout=4) == 0
+                except subprocess.TimeoutExpired:
+                    gate.kill()
+                    raise
+        for f in calls:
+            assert f.result(timeout=5) == b"ERR MISSING\n"
+
+
 def verify(binary):
     server = Server(binary=binary)
     server.root = "@postgres"
@@ -189,8 +287,13 @@ def verify(binary):
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("enable assertions")
     with database():
         for program in sys.argv[1:] or [
             f"build/{lang}-server-ha" for lang in ("c", "go", "rust")
         ]:
+            invalid_budgets(program)
+            for workers in (4, 8, 11):
+                budget(program, workers)
             verify(program)

@@ -10,3 +10,5 @@ func openBackend(root string, tenants, limit int) (backend, error) {
 	}
 	return newService(root, tenants, limit)
 }
+
+func (*service) concurrency() int { return workers }
