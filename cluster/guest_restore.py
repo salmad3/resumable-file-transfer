@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import population
-from hosts import DATA, Node
+from hosts import DATA, Node, backup_failure
 from lab import wait_for
 from restore import Receipt, check_primary, check_refusal, identity, streaming
 from restore_checks import Checks
@@ -28,6 +28,24 @@ def verify(node, receipt):
     node.run('pg_verifybackup -q "$PGDATA"', timeout=300)
 
 
+def base_backup(store, writer_ip, max_rate):
+    # Classify failures in the worker so every call to result() is safe to log.
+    try:
+        store.run(
+            'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
+            f'pg_basebackup -w -h {writer_ip} -U repl_vault -D "$PGDATA" '
+            f"-c fast -X stream --max-rate={max_rate}M --manifest-checksums=SHA256",
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("guest backup timed out") from None
+    except subprocess.CalledProcessError as error:
+        cause = backup_failure(error.stderr)
+        raise RuntimeError(
+            f"guest backup failed (exit {error.returncode}, {cause})"
+        ) from None
+
+
 def capture(writer, store, password, app, checks):
     system_id, timeline = identity(writer)
     db_bytes = int(writer.query("SELECT pg_database_size(current_database())"))
@@ -37,13 +55,7 @@ def capture(writer, store, password, app, checks):
         f"{writer.ip}:5432:replication:repl_vault:{password}\n",
     )
     with ThreadPoolExecutor(1) as worker:
-        backup = worker.submit(
-            store.run,
-            'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
-            f'pg_basebackup -w -h {writer.ip} -U repl_vault -D "$PGDATA" '
-            f"-c fast -X stream --max-rate={max_rate}M --manifest-checksums=SHA256",
-            timeout=300,
-        )
+        backup = worker.submit(base_backup, store, writer.ip, max_rate)
 
         def copying():
             if backup.done():

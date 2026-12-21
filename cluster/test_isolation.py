@@ -2,10 +2,16 @@
 
 import shlex
 import subprocess
+import sys
+import traceback
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+
+from guest_restore import base_backup
 from hosts import DATA, Node, backup_failure
 from partition import exercise, isolated, storage_deltas, storage_snapshot
 
@@ -30,6 +36,45 @@ class Isolation(unittest.TestCase):
         )
         self.assertEqual(backup_failure("private"), "unclassified error")
         self.assertEqual(backup_failure(None), "unclassified error")
+
+    def test_guest_backup_failure_is_bounded_and_fatal(self):
+        for failure, expected in (
+            (
+                subprocess.CalledProcessError(
+                    1, ["private"], stderr="No space left on device: private"
+                ),
+                "guest backup failed (exit 1, no space left on device)",
+            ),
+            (
+                subprocess.CalledProcessError(255, ["private"], stderr="private"),
+                "guest backup failed (exit 255, unclassified error)",
+            ),
+            (
+                subprocess.TimeoutExpired(["private"], 300, stderr=b"private"),
+                "guest backup timed out",
+            ),
+        ):
+            with self.subTest(expected=expected):
+                store = Mock()
+                store.run.side_effect = failure
+                with self.assertRaises(RuntimeError) as caught:
+                    base_backup(store, "10.91.0.12", 64)
+                self.assertEqual(str(caught.exception), expected)
+                self.assertNotIn(
+                    "private", "".join(traceback.format_exception(caught.exception))
+                )
+                store.run.assert_called_once()
+
+    def test_guest_backup_keeps_rate_limit_and_manifest(self):
+        for rate in (8, 64):
+            store = Mock()
+            base_backup(store, "10.91.0.12", rate)
+            store.run.assert_called_once()
+            command = store.run.call_args.args[0]
+            self.assertIn(f"--max-rate={rate}M", command)
+            self.assertIn("--manifest-checksums=SHA256", command)
+            self.assertIn("-X stream", command)
+            self.assertEqual(store.run.call_args.kwargs["timeout"], 300)
 
     def test_failed_seed_never_creates_standby_signal(self):
         replica = node("c")
