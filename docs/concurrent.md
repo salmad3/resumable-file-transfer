@@ -11,6 +11,10 @@ Use the [guest drill](hosts.md) to prepare the Debian image. Run
 [resumable-file-transfer](https://github.com/salmad3/resumable-file-transfer)
 and [peer-directory](https://github.com/salmad3/peer-directory).
 
+See [the follow-up trials](under-load.md) for sustained traffic after
+promotion, ingress replacement during traffic and sudden writer loss.
+All three schedule 40 starts per second per service.
+
 ## Both services sustained 20 starts per second
 
 A single M3 Max with 36 GB of memory ran both services. Each client
@@ -173,10 +177,10 @@ VMs can differ. Compare changes over an interval before inferring order.
 | Evidence | What to look for |
 | --- | --- |
 | `client.log` | [Checkpoints](checkpoints.md) preserve the latest arrival, completion, drop and failure counts. SSH diagnostics can appear alongside them. |
-| `client.json` | Client totals before the controller validates the enclosing experiment. Check the proxy counters and the number of tenants reached. |
+| `client.json` | Per-command connect, TLS and request-to-EOF times for complete replies within deadline. Client totals before the controller validates the enclosing experiment. Check the proxy counters and the number of tenants reached. |
 | `routes.jsonl` | HAProxy's view of the three backends. A sample can miss a brief withdrawal. Keep the proxy log. |
 | `probes.jsonl` | Authenticated checks, start delay and failures by backend. Only changes after the initial baseline belong to the workload. |
-| `replication.jsonl` | Synchronous standby state, sent, flushed and replayed log positions, service sessions and replication waiters. Query age includes work before the wait. |
+| `replication.jsonl` | Synchronous standby state, sent, flushed and replayed log positions, service sessions and replication waiters. Query age includes work before the wait. The PostgreSQL 17 guests also report WAL writes, sync times, checkpoints and vacuum activity. |
 | `host.jsonl` | Host load averages and sampler delay. Capture paging rates, CPU use and disk latency separately. |
 
 A late arrival misses its dispatch deadline by more than 50 ms. A full

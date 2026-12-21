@@ -1,0 +1,1163 @@
+{
+  "service": "transfer",
+  "physical_hosts": 1,
+  "host": "Apple M3 Max, 36 GB",
+  "starts_per_second": 40,
+  "workers": 16,
+  "queue_limit_including_running": 32,
+  "scheduler_deadline_ms": 50,
+  "command_deadline_ms": 5000,
+  "workflow_deadline_ms": 15000,
+  "required_overlap_fraction": 0.9,
+  "guest_postgres": "17.12",
+  "native_postgres": "18.7",
+  "tls_per_command": "1.3",
+  "five_minute_tenants": 10000,
+  "writer_loss_seconds": 120,
+  "writer_loss_tenants": 4800,
+  "runs": {
+    "ingress-1": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11909,
+      "missed": 91,
+      "failures": {
+        "queue_full": 91
+      },
+      "commands": 95868,
+      "p95_ms": 66.63,
+      "p99_ms": 686.323,
+      "metrics_verified": true,
+      "elapsed_seconds": 301.420903,
+      "distinct_tenants_verified": 9972,
+      "overlap_lower_bound_s": 298.459358,
+      "verified_bytes": 937305495,
+      "p95_command_ms": {
+        "connect": 0.028,
+        "request_reply": 2.554,
+        "tls": 0.686
+      },
+      "routed_sessions": {
+        "c": 31957,
+        "go": 31956,
+        "rust": 31955
+      },
+      "handoff": {
+        "first_missing_connect_ms": 24.751,
+        "first_survivor_reply_ms": 133.673,
+        "missing_listener_connects": 1,
+        "mode": "planned_unix_listener_withdrawal",
+        "primary_stopped_s": 60.179002,
+        "rebuild_started_s": 195.000229,
+        "rejoined_s": 195.778977,
+        "survivor_only_s": 134.821227,
+        "withdrawal_s": 60.004981
+      },
+      "survivor_only_sessions": {
+        "c": 14414,
+        "go": 14414,
+        "rust": 14414
+      },
+      "standby": null,
+      "observation_errors": 0,
+      "max_sample_gap_s": 1.013,
+      "max_sync_waiters": 19,
+      "peak_sampled_replay_lag_bytes": 861904,
+      "dispatcher_qos": "default"
+    },
+    "ingress-2": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11999,
+      "missed": 1,
+      "failures": {
+        "scheduler_late": 1
+      },
+      "commands": 96592,
+      "p95_ms": 60.814,
+      "p99_ms": 280.15,
+      "metrics_verified": true,
+      "elapsed_seconds": 299.987923,
+      "distinct_tenants_verified": 9999,
+      "overlap_lower_bound_s": 299.820225,
+      "verified_bytes": 943926201,
+      "p95_command_ms": {
+        "connect": 0.037,
+        "request_reply": 4.351,
+        "tls": 0.912
+      },
+      "routed_sessions": {
+        "c": 32198,
+        "go": 32197,
+        "rust": 32197
+      },
+      "handoff": {
+        "first_missing_connect_ms": 2.525,
+        "first_survivor_reply_ms": 51.696,
+        "missing_listener_connects": 1,
+        "mode": "planned_unix_listener_withdrawal",
+        "primary_stopped_s": 60.135685,
+        "rebuild_started_s": 195.004301,
+        "rejoined_s": 195.81875,
+        "survivor_only_s": 134.868616,
+        "withdrawal_s": 60.002129
+      },
+      "survivor_only_sessions": {
+        "c": 14508,
+        "go": 14507,
+        "rust": 14507
+      },
+      "standby": null,
+      "observation_errors": 0,
+      "max_sample_gap_s": 1.073,
+      "max_sync_waiters": 15,
+      "wal_buffers_full_delta": 0,
+      "peak_sampled_replay_lag_bytes": 286344,
+      "dispatcher_qos": "default",
+      "database": {
+        "fsync": "on",
+        "full_page_writes": "on",
+        "server_version": "18.7",
+        "wal_buffers": "8MB",
+        "wal_init_zero": "off",
+        "wal_receiver_status_interval": "1s",
+        "wal_recycle": "off",
+        "wal_sync_method": "open_datasync"
+      }
+    },
+    "ingress-3": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11983,
+      "missed": 17,
+      "failures": {
+        "queue_full": 7,
+        "scheduler_late": 10
+      },
+      "commands": 96463,
+      "p95_ms": 129.617,
+      "p99_ms": 457.504,
+      "metrics_verified": true,
+      "elapsed_seconds": 300.020903,
+      "distinct_tenants_verified": 9984,
+      "overlap_lower_bound_s": 299.787697,
+      "verified_bytes": 942508683,
+      "p95_command_ms": {
+        "connect": 0.061,
+        "request_reply": 10.257,
+        "tls": 1.665
+      },
+      "routed_sessions": {
+        "c": 32155,
+        "go": 32154,
+        "rust": 32154
+      },
+      "handoff": {
+        "first_missing_connect_ms": 4.414,
+        "first_survivor_reply_ms": 7.632,
+        "missing_listener_connects": 1,
+        "mode": "planned_unix_listener_withdrawal",
+        "primary_stopped_s": 60.04638,
+        "rebuild_started_s": 195.003784,
+        "rejoined_s": 197.535018,
+        "survivor_only_s": 134.957404,
+        "withdrawal_s": 60.00486
+      },
+      "survivor_only_sessions": {
+        "c": 14457,
+        "go": 14457,
+        "rust": 14456
+      },
+      "standby": null,
+      "observation_errors": 0,
+      "max_sample_gap_s": 1.087,
+      "max_sync_waiters": 13,
+      "wal_buffers_full_delta": 0,
+      "peak_sampled_replay_lag_bytes": 394136,
+      "arrival_delay_ms": {
+        "max": 101.307,
+        "p50": 3.202,
+        "p95": 5.101,
+        "p99": 6.476
+      },
+      "dispatcher_qos": "user_initiated",
+      "database": {
+        "fsync": "on",
+        "full_page_writes": "on",
+        "server_version": "18.7",
+        "wal_buffers": "8MB",
+        "wal_init_zero": "off",
+        "wal_receiver_status_interval": "1s",
+        "wal_recycle": "off",
+        "wal_sync_method": "open_datasync"
+      }
+    },
+    "ingress-4": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11546,
+      "missed": 411,
+      "failures": {
+        "queue_full": 327,
+        "scheduler_late": 84,
+        "transport_or_io": 43
+      },
+      "commands": 93066,
+      "p95_ms": 99.239,
+      "p99_ms": 1100.975,
+      "metrics_verified": false,
+      "io_causes": {
+        "backend_io": 13,
+        "broken_pipe": 6,
+        "empty_reply": 24
+      },
+      "elapsed_seconds": 300.946823,
+      "distinct_tenants_verified": 9821,
+      "overlap_lower_bound_s": 298.908614,
+      "verified_bytes": 907799442,
+      "p95_command_ms": {
+        "connect": 0.054,
+        "request_reply": 5.897,
+        "tls": 1.416
+      },
+      "routed_sessions": {
+        "c": 30982,
+        "go": 31028,
+        "rust": 31026
+      },
+      "handoff": {
+        "first_missing_connect_ms": 0.294,
+        "first_survivor_reply_ms": 4.672,
+        "missing_listener_connects": 1,
+        "mode": "planned_unix_listener_withdrawal",
+        "primary_stopped_s": 60.032313,
+        "rebuild_started_s": 195.000672,
+        "rejoined_s": 195.810549,
+        "survivor_only_s": 134.968359,
+        "withdrawal_s": 60.003644
+      },
+      "survivor_only_sessions": {
+        "c": 14477,
+        "go": 14478,
+        "rust": 14478
+      },
+      "standby": null,
+      "observation_errors": 17,
+      "max_sample_gap_s": 1.387,
+      "max_sync_waiters": 28,
+      "wal_buffers_full_delta": 0,
+      "peak_sampled_replay_lag_bytes": 46800840,
+      "arrival_delay_ms": {
+        "max": 2056.304,
+        "p50": 2.833,
+        "p95": 5.079,
+        "p99": 10.925
+      },
+      "dispatcher_qos": "user_initiated",
+      "database": {
+        "fsync": "on",
+        "full_page_writes": "on",
+        "server_version": "18.7",
+        "wal_buffers": "8MB",
+        "wal_init_zero": "off",
+        "wal_receiver_status_interval": "1s",
+        "wal_recycle": "off",
+        "wal_segment_size": "64MB",
+        "wal_sync_method": "open_datasync"
+      }
+    },
+    "ingress-5": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 9174,
+      "missed": 2671,
+      "failures": {
+        "queue_full": 1552,
+        "scheduler_late": 1119,
+        "timeout": 47,
+        "transport_or_io": 108
+      },
+      "commands": 74178,
+      "p95_ms": 196.573,
+      "p99_ms": 10512.07,
+      "metrics_verified": false,
+      "io_causes": {
+        "backend_io": 3,
+        "broken_pipe": 16,
+        "empty_reply": 89
+      },
+      "elapsed_seconds": 303.048888,
+      "distinct_tenants_verified": 9107,
+      "overlap_lower_bound_s": 281.157208,
+      "verified_bytes": 717529836,
+      "p95_command_ms": {
+        "connect": 0.044,
+        "request_reply": 7.636,
+        "tls": 0.956
+      },
+      "routed_sessions": {
+        "c": 24680,
+        "go": 24701,
+        "rust": 24684
+      },
+      "handoff": {
+        "first_missing_connect_ms": 0.618,
+        "first_survivor_reply_ms": 33.623,
+        "missing_listener_connects": 1,
+        "mode": "planned_unix_listener_withdrawal",
+        "primary_stopped_s": 60.067477,
+        "rebuild_started_s": 195.000913,
+        "rejoined_s": 195.957646,
+        "survivor_only_s": 134.933435,
+        "withdrawal_s": 60.004858
+      },
+      "survivor_only_sessions": {
+        "c": 14288,
+        "go": 14289,
+        "rust": 14289
+      },
+      "standby": null,
+      "observation_errors": 194,
+      "max_sample_gap_s": 11.897,
+      "max_sync_waiters": 16,
+      "wal_buffers_full_delta": 0,
+      "peak_sampled_replay_lag_bytes": 1136608,
+      "arrival_delay_ms": {
+        "max": 8576.468,
+        "p50": 4.591,
+        "p95": 2050.24,
+        "p99": 6043.56
+      },
+      "dispatcher_qos": "user_initiated",
+      "database": {
+        "fsync": "on",
+        "full_page_writes": "on",
+        "server_version": "18.7",
+        "wal_buffers": "8MB",
+        "wal_init_zero": "off",
+        "wal_receiver_status_interval": "1s",
+        "wal_recycle": "off",
+        "wal_segment_size": "16MB",
+        "wal_sync_method": "open_datasync"
+      }
+    },
+    "ingress-6": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11958,
+      "missed": 42,
+      "failures": {
+        "queue_full": 14,
+        "scheduler_late": 28
+      },
+      "commands": 96264,
+      "p95_ms": 136.553,
+      "p99_ms": 584.594,
+      "metrics_verified": true,
+      "first_miss": {
+        "queue_full": {
+          "index": 8191,
+          "late_ns": 2934416,
+          "pending": 32
+        },
+        "scheduler_late": {
+          "index": 6521,
+          "late_ns": 127222708,
+          "pending": 5
+        }
+      },
+      "elapsed_seconds": 300.032864,
+      "distinct_tenants_verified": 9993,
+      "overlap_lower_bound_s": 299.751789,
+      "verified_bytes": 942606762,
+      "p95_command_ms": {
+        "connect": 0.085,
+        "request_reply": 10.773,
+        "tls": 0.933
+      },
+      "routed_sessions": {
+        "c": 32090,
+        "go": 32087,
+        "rust": 32087
+      },
+      "handoff": {
+        "first_missing_connect_ms": 0.273,
+        "first_survivor_reply_ms": 5.58,
+        "missing_listener_connects": 1,
+        "mode": "planned_unix_listener_withdrawal",
+        "primary_stopped_s": 60.032847,
+        "rebuild_started_s": 195.004853,
+        "rejoined_s": 195.782978,
+        "survivor_only_s": 134.972006,
+        "withdrawal_s": 60.004817
+      },
+      "survivor_only_sessions": {
+        "c": 14478,
+        "go": 14478,
+        "rust": 14478
+      },
+      "standby": null,
+      "observation_errors": 0,
+      "max_sample_gap_s": 1.045759,
+      "max_sync_waiters": 19,
+      "wal_buffers_full_delta": 0,
+      "peak_sampled_replay_lag_bytes": 1679416,
+      "independent_host_timer": {
+        "coverage_s": 300.05,
+        "max_late_ms": 9.998,
+        "over_50ms": 0,
+        "sample_count": 12002,
+        "control_start_s_from_pair": -139.426
+      },
+      "arrival_delay_ms": {
+        "max": 277.086,
+        "p50": 2.818,
+        "p95": 5.042,
+        "p99": 5.073
+      },
+      "dispatcher_qos": "user_initiated",
+      "database": {
+        "commit_delay": "4000",
+        "commit_siblings": "0",
+        "fsync": "on",
+        "full_page_writes": "on",
+        "server_version": "18.7",
+        "wal_buffers": "8MB",
+        "wal_init_zero": "off",
+        "wal_receiver_status_interval": "1s",
+        "wal_recycle": "off",
+        "wal_segment_size": "16MB",
+        "wal_sync_method": "open_datasync"
+      }
+    },
+    "trial-1": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11712,
+      "missed": 288,
+      "failures": {
+        "queue_full": 218,
+        "scheduler_late": 70
+      },
+      "commands": 94277,
+      "p95_ms": 715.313,
+      "p99_ms": 1256.846,
+      "metrics_verified": true,
+      "elapsed_seconds": 300.114379,
+      "distinct_tenants_verified": 9716,
+      "verified_bytes": 916518192,
+      "p95_command_ms": {
+        "connect": 0.692,
+        "request_reply": 49.139,
+        "tls": 15.793
+      },
+      "routed_sessions": {
+        "c": 31425,
+        "go": 31426,
+        "rust": 31426
+      },
+      "wal_sync_count": 82349,
+      "checkpoint_counter_increases_s": [
+        137,
+        244
+      ],
+      "peak_writers_waiting": 17,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 215.56,
+      "first_queue_full_s": 52,
+      "first_scheduler_late_s": 32,
+      "host_swapout_pages": 81344,
+      "peak_host_load_1m": 155.74,
+      "no_misses_per_5s": {
+        "windows": 38,
+        "mean_sync_ms": 0.808
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 7,
+        "mean_sync_ms": 2.465
+      },
+      "wal_buffers_full_delta": 11749,
+      "mean_sync_ms": 1.031,
+      "peak_sampled_replay_lag_bytes": 1241376,
+      "writer_fault": "network_isolation",
+      "note": "Client counters survived. The failed pair did not preserve both enclosing reports."
+    },
+    "trial-2": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11204,
+      "missed": 796,
+      "failures": {
+        "queue_full": 784,
+        "scheduler_late": 12
+      },
+      "commands": 90190,
+      "p95_ms": 1148.464,
+      "p99_ms": 1526.184,
+      "metrics_verified": true,
+      "elapsed_seconds": 300.281892,
+      "distinct_tenants_verified": 9398,
+      "overlap_lower_bound_s": 299.450512,
+      "verified_bytes": 879571758,
+      "p95_command_ms": {
+        "connect": 0.936,
+        "request_reply": 67.94,
+        "tls": 14.743
+      },
+      "routed_sessions": {
+        "c": 30064,
+        "go": 30063,
+        "rust": 30063
+      },
+      "wal_sync_count": 65444,
+      "checkpoint_counter_increases_s": [
+        150,
+        246
+      ],
+      "peak_writers_waiting": 15,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 311.55,
+      "first_queue_full_s": 17,
+      "first_scheduler_late_s": 30,
+      "host_swapout_pages": 19468,
+      "peak_host_load_1m": 98.72,
+      "no_misses_per_5s": {
+        "windows": 30,
+        "mean_sync_ms": 1.069
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 23,
+        "mean_sync_ms": 5.086
+      },
+      "wal_buffers_full_delta": 0,
+      "mean_sync_ms": 1.767,
+      "max_sample_gap_s": 1.008,
+      "observation_errors": 0,
+      "peak_sampled_replay_lag_bytes": 2496392,
+      "writer_fault": "network_isolation",
+      "guest_memory_mib": 384,
+      "wal_buffers": "8MB"
+    },
+    "trial-3": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11782,
+      "missed": 218,
+      "failures": {
+        "queue_full": 200,
+        "scheduler_late": 18
+      },
+      "commands": 94841,
+      "p95_ms": 671.846,
+      "p99_ms": 1101.317,
+      "metrics_verified": true,
+      "elapsed_seconds": 300.025526,
+      "distinct_tenants_verified": 9972,
+      "overlap_lower_bound_s": 299.680546,
+      "verified_bytes": 922974918,
+      "p95_command_ms": {
+        "connect": 0.463,
+        "request_reply": 45.756,
+        "tls": 10.754
+      },
+      "routed_sessions": {
+        "c": 31613,
+        "go": 31614,
+        "rust": 31614
+      },
+      "wal_sync_count": 76722,
+      "checkpoint_counter_increases_s": [
+        137,
+        236
+      ],
+      "peak_writers_waiting": 14,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 329.56,
+      "first_queue_full_s": 22,
+      "first_scheduler_late_s": 23,
+      "host_swapout_pages": 0,
+      "peak_host_load_1m": 42.96,
+      "no_misses_per_5s": {
+        "windows": 52,
+        "mean_sync_ms": 0.819
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 6,
+        "mean_sync_ms": 5.849
+      },
+      "wal_buffers_full_delta": 0,
+      "mean_sync_ms": 0.958,
+      "max_sample_gap_s": 1.019,
+      "observation_errors": 0,
+      "peak_sampled_replay_lag_bytes": 1242760,
+      "writer_fault": "network_isolation",
+      "guest_memory_mib": 384,
+      "wal_buffers": "8MB",
+      "guest_disk": "apfs-raw",
+      "commit_delay_us": 500,
+      "commit_siblings": 1
+    },
+    "trial-4": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11979,
+      "missed": 21,
+      "failures": {
+        "queue_full": 19,
+        "scheduler_late": 2
+      },
+      "commands": 96432,
+      "p95_ms": 352.201,
+      "p99_ms": 649.667,
+      "metrics_verified": true,
+      "pair_error": "peer unavailable at drained-10000-300-40-16",
+      "elapsed_seconds": 301.043177,
+      "distinct_tenants_verified": 10000,
+      "verified_bytes": 943393491,
+      "p95_command_ms": {
+        "connect": 0.399,
+        "request_reply": 31.779,
+        "tls": 7.647
+      },
+      "routed_sessions": {
+        "c": 32144,
+        "go": 32144,
+        "rust": 32144
+      },
+      "wal_sync_count": 82912,
+      "checkpoint_counter_increases_s": [
+        290
+      ],
+      "peak_writers_waiting": 13,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 61.1,
+      "first_queue_full_s": 299,
+      "first_scheduler_late_s": 299,
+      "host_swapout_pages": 0,
+      "peak_host_load_1m": 58.96,
+      "no_misses_per_5s": {
+        "windows": 59,
+        "mean_sync_ms": 1.037
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 1,
+        "mean_sync_ms": 5.385
+      },
+      "wal_buffers_full_delta": 0,
+      "mean_sync_ms": 0.962,
+      "max_sample_gap_s": 1.005,
+      "observation_errors": 0,
+      "peak_sampled_replay_lag_bytes": 1709896,
+      "arrival_delay_ms": {
+        "max": 81.176,
+        "p50": 0.151,
+        "p95": 1.459,
+        "p99": 5.511
+      },
+      "writer_fault": "network_isolation",
+      "guest_memory_mib": 384,
+      "wal_buffers": "8MB",
+      "wal_segment_size": "64MB",
+      "guest_disk": "apfs-raw",
+      "commit_delay_us": 500,
+      "commit_siblings": 1,
+      "wal_init_zero": "off",
+      "wal_recycle": "off"
+    },
+    "trial-5": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11996,
+      "missed": 4,
+      "failures": {
+        "queue_full": 2,
+        "scheduler_late": 2
+      },
+      "commands": 96568,
+      "p95_ms": 116.136,
+      "p99_ms": 196.184,
+      "metrics_verified": true,
+      "elapsed_seconds": 300.099733,
+      "distinct_tenants_verified": 9998,
+      "overlap_lower_bound_s": 299.615079,
+      "verified_bytes": 943778694,
+      "p95_command_ms": {
+        "connect": 0.451,
+        "request_reply": 15.154,
+        "tls": 1.895
+      },
+      "routed_sessions": {
+        "c": 32189,
+        "go": 32190,
+        "rust": 32189
+      },
+      "wal_sync_count": 36093,
+      "checkpoint_counter_increases_s": [
+        285
+      ],
+      "peak_writers_waiting": 4,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 22.76,
+      "first_queue_full_s": 252,
+      "first_scheduler_late_s": 221,
+      "host_swapout_pages": 0,
+      "peak_host_load_1m": 15.28,
+      "no_misses_per_5s": {
+        "windows": 58,
+        "mean_sync_ms": 0.719
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 0,
+        "mean_sync_ms": null
+      },
+      "wal_buffers_full_delta": 0,
+      "mean_sync_ms": 0.754,
+      "max_sample_gap_s": 1.005,
+      "observation_errors": 0,
+      "peak_sampled_replay_lag_bytes": 161736,
+      "arrival_delay_ms": {
+        "max": 92.452,
+        "p50": 0.137,
+        "p95": 0.892,
+        "p99": 1.041
+      },
+      "writer_fault": "network_isolation",
+      "guest_memory_mib": 384,
+      "wal_buffers": "8MB",
+      "wal_segment_size": "64MB",
+      "guest_disk": "apfs-raw",
+      "commit_delay_us": 4000,
+      "commit_siblings": 0,
+      "wal_init_zero": "off",
+      "wal_recycle": "off"
+    },
+    "trial-6": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 11997,
+      "missed": 3,
+      "failures": {
+        "scheduler_late": 3
+      },
+      "commands": 96575,
+      "p95_ms": 218.284,
+      "p99_ms": 380.622,
+      "metrics_verified": true,
+      "first_miss": {
+        "scheduler_late": {
+          "index": 2939,
+          "late_ns": 74614618,
+          "pending": 5
+        }
+      },
+      "elapsed_seconds": 300.078768,
+      "distinct_tenants_verified": 9997,
+      "overlap_lower_bound_s": 299.575586,
+      "verified_bytes": 942869289,
+      "p95_command_ms": {
+        "connect": 0.534,
+        "request_reply": 23.604,
+        "tls": 3.211
+      },
+      "routed_sessions": {
+        "c": 32192,
+        "go": 32192,
+        "rust": 32191
+      },
+      "wal_sync_count": 36260,
+      "checkpoint_counter_increases_s": [
+        284
+      ],
+      "peak_writers_waiting": 11,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 200.25,
+      "first_queue_full_s": null,
+      "first_scheduler_late_s": 74,
+      "host_swapout_pages": 0,
+      "peak_host_load_1m": 29.92,
+      "no_misses_per_5s": {
+        "windows": 58,
+        "mean_sync_ms": 1.13
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 0,
+        "mean_sync_ms": null
+      },
+      "wal_buffers_full_delta": 0,
+      "mean_sync_ms": 1.14,
+      "max_sample_gap_s": 1.016597,
+      "observation_errors": 0,
+      "peak_sampled_replay_lag_bytes": 1137696,
+      "arrival_delay_ms": {
+        "max": 74.615,
+        "p50": 0.143,
+        "p95": 0.96,
+        "p99": 2.826
+      },
+      "writer_fault": "network_isolation",
+      "replication_mtu": 9000,
+      "guest_memory_mib": 384,
+      "wal_buffers": "8MB",
+      "wal_segment_size": "64MB",
+      "guest_disk": "apfs-raw",
+      "commit_delay_us": 4000,
+      "commit_siblings": 0,
+      "wal_init_zero": "off",
+      "wal_recycle": "off"
+    },
+    "trial-7": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 5701,
+      "missed": 6239,
+      "failures": {
+        "queue_full": 6239,
+        "transport_or_io": 60
+      },
+      "commands": 46002,
+      "p95_ms": 3012.348,
+      "p99_ms": 4849.288,
+      "metrics_verified": false,
+      "io_causes": {
+        "empty_reply": 60
+      },
+      "first_miss": {
+        "queue_full": {
+          "index": 84,
+          "late_ns": 641626,
+          "pending": 32
+        }
+      },
+      "elapsed_seconds": 302.125283,
+      "distinct_tenants_verified": 5306,
+      "overlap_lower_bound_s": 297.674486,
+      "verified_bytes": 439798665,
+      "p95_command_ms": {
+        "connect": 1.226,
+        "request_reply": 204.824,
+        "tls": 42.62
+      },
+      "routed_sessions": {
+        "c": 15314,
+        "go": 15316,
+        "rust": 15312
+      },
+      "wal_sync_count": 9324,
+      "checkpoint_counter_increases_s": [
+        263
+      ],
+      "peak_writers_waiting": 16,
+      "replication_errors": 0,
+      "max_writer_query_age_ms": 1542.58,
+      "first_queue_full_s": 3,
+      "first_scheduler_late_s": null,
+      "host_swapout_pages": 0,
+      "peak_host_load_1m": 17.68,
+      "no_misses_per_5s": {
+        "windows": 3,
+        "mean_sync_ms": 0.77
+      },
+      "nine_or_more_misses_per_5s": {
+        "windows": 57,
+        "mean_sync_ms": 23.17
+      },
+      "wal_buffers_full_delta": 0,
+      "mean_sync_ms": 13.844,
+      "max_sample_gap_s": 1.004971,
+      "observation_errors": 3,
+      "peak_sampled_replay_lag_bytes": 2828864,
+      "independent_host_timer": {
+        "coverage_s": 301.875,
+        "max_late_ms": 18.327,
+        "over_50ms": 0,
+        "sample_count": 12075,
+        "control_start_s_from_pair": -87.276
+      },
+      "arrival_delay_ms": {
+        "max": 10.29,
+        "p50": 0.328,
+        "p95": 3.082,
+        "p99": 4.686
+      },
+      "writer_fault": "guest_crash",
+      "replication_mtu": 9000,
+      "guest_memory_mib": 384,
+      "wal_buffers": "8MB",
+      "wal_segment_size": "64MB",
+      "guest_disk": "apfs-raw",
+      "commit_delay_us": 4000,
+      "commit_siblings": 0,
+      "wal_init_zero": "off",
+      "wal_recycle": "off"
+    },
+    "writer-1": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 4773,
+      "missed": 6,
+      "failures": {
+        "queue_full": 6,
+        "transport_or_io": 21
+      },
+      "commands": 38446,
+      "p95_ms": 63.279,
+      "p99_ms": 442.176,
+      "metrics_verified": true,
+      "io_causes": {
+        "backend_io": 21
+      },
+      "elapsed_seconds": 120.040064,
+      "distinct_tenants_verified": 4773,
+      "overlap_lower_bound_s": 119.876333,
+      "writer": {
+        "active": true,
+        "attempts_minus_sessions": 0,
+        "failures_by_phase": {
+          "overlap": 21
+        },
+        "first_rerouted_success_ms": 545.0465,
+        "in_flight_at_cut": 2,
+        "missed": 6,
+        "ok_after": 2380,
+        "ok_before": 2393,
+        "started_during": 19,
+        "fenced_ms": 333.003,
+        "routed_ms": 484.445
+      },
+      "standby": {
+        "barrier_lsn": "0/2103A600",
+        "counts": {
+          "missing": 26,
+          "partial": 1,
+          "published": 4773,
+          "unknown_not_applied": 21
+        },
+        "matched_writer": true,
+        "mismatches": [],
+        "replay_lsn": "0/2103A600"
+      },
+      "cause": {
+        "backend_io": 21
+      },
+      "errors_by_operation": {
+        "publish": 1,
+        "stage": 20
+      },
+      "routes_recovered": true,
+      "observations": {
+        "host": {
+          "errors": 0,
+          "max_gap_s": 1.007,
+          "samples": 122
+        },
+        "probes": {
+          "errors": 0,
+          "max_gap_s": 1.006,
+          "samples": 122
+        },
+        "replication": {
+          "errors": 0,
+          "max_gap_s": 1.005,
+          "samples": 122
+        },
+        "routes": {
+          "errors": 0,
+          "max_gap_s": 1.01,
+          "samples": 122
+        }
+      }
+    },
+    "writer-2": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 4783,
+      "missed": 0,
+      "failures": {
+        "transport_or_io": 17
+      },
+      "commands": 38525,
+      "p95_ms": 72.192,
+      "p99_ms": 150.685,
+      "metrics_verified": true,
+      "io_causes": {
+        "backend_io": 17
+      },
+      "elapsed_seconds": 120.098974,
+      "distinct_tenants_verified": 4783,
+      "overlap_lower_bound_s": 119.810141,
+      "receipts_matched": true,
+      "all_workflows_ok": false,
+      "writer": {
+        "active": true,
+        "attempts_minus_sessions": 0,
+        "failures_by_phase": {
+          "overlap": 17
+        },
+        "first_rerouted_success_ms": 492.128292,
+        "in_flight_at_cut": 3,
+        "missed": 0,
+        "ok_after": 2384,
+        "ok_before": 2398,
+        "started_during": 15,
+        "fenced_ms": 238.749,
+        "routed_ms": 386.876
+      },
+      "standby": {
+        "barrier_lsn": "0/21110510",
+        "counts": {
+          "missing": 15,
+          "partial": 2,
+          "published": 4783,
+          "unknown_not_applied": 16
+        },
+        "matched_writer": true,
+        "mismatches": [],
+        "replay_lsn": "0/21110510"
+      },
+      "cause": {
+        "backend_io": 17
+      },
+      "errors_by_operation": {
+        "publish": 1,
+        "stage": 15,
+        "unpublished": 1
+      },
+      "routes_recovered": true,
+      "observations": {
+        "host": {
+          "errors": 0,
+          "max_gap_s": 1.010496749993763,
+          "samples": 122
+        },
+        "probes": {
+          "errors": 0,
+          "max_gap_s": 1.0062627910083393,
+          "samples": 122
+        },
+        "replication": {
+          "errors": 0,
+          "max_gap_s": 1.0049869169888552,
+          "samples": 122
+        },
+        "routes": {
+          "errors": 0,
+          "max_gap_s": 1.008436417003395,
+          "samples": 122
+        }
+      },
+      "independent_host_timer": {
+        "coverage_s": 120.1,
+        "max_late_ms": 7.224,
+        "over_50ms": 0,
+        "sample_count": 4804,
+        "control_start_s_from_pair": -454.806
+      },
+      "arrival_delay_ms": {
+        "max": 5.701,
+        "p50": 2.407,
+        "p95": 5.047,
+        "p99": 5.069
+      }
+    },
+    "writer-3": {
+      "pair_passed": false,
+      "local_passed": false,
+      "verified": 4754,
+      "missed": 18,
+      "failures": {
+        "queue_full": 7,
+        "scheduler_late": 11,
+        "transport_or_io": 28
+      },
+      "commands": 38306,
+      "p95_ms": 102.711,
+      "p99_ms": 347.792,
+      "metrics_verified": true,
+      "io_causes": {
+        "backend_io": 28
+      },
+      "first_miss": {
+        "queue_full": {
+          "index": 3693,
+          "late_ns": 2517875,
+          "pending": 32
+        },
+        "scheduler_late": {
+          "index": 2521,
+          "late_ns": 155261708,
+          "pending": 3
+        }
+      },
+      "elapsed_seconds": 120.049528,
+      "distinct_tenants_verified": 4754,
+      "overlap_lower_bound_s": 119.824212,
+      "receipts_matched": true,
+      "all_workflows_ok": false,
+      "writer": {
+        "active": true,
+        "attempts_minus_sessions": 0,
+        "failures_by_phase": {
+          "overlap": 28
+        },
+        "first_rerouted_success_ms": 747.188917,
+        "in_flight_at_cut": 4,
+        "missed": 18,
+        "ok_after": 2356,
+        "ok_before": 2397,
+        "started_during": 25,
+        "fenced_ms": 343.923,
+        "routed_ms": 633.377
+      },
+      "standby": {
+        "barrier_lsn": "0/20D95BC8",
+        "counts": {
+          "missing": 43,
+          "partial": 2,
+          "published": 4755,
+          "unknown_not_applied": 25
+        },
+        "matched_writer": true,
+        "mismatches": [],
+        "replay_lsn": "0/20D95BC8"
+      },
+      "cause": {
+        "backend_io": 28
+      },
+      "errors_by_operation": {
+        "foreign_abort": 1,
+        "foreign_read": 1,
+        "stage": 25,
+        "unpublished": 1
+      },
+      "routes_recovered": true,
+      "observations": {
+        "host": {
+          "errors": 0,
+          "max_gap_s": 1.0210003329993924,
+          "samples": 122
+        },
+        "probes": {
+          "errors": 0,
+          "max_gap_s": 1.0209867499943357,
+          "samples": 122
+        },
+        "replication": {
+          "errors": 0,
+          "max_gap_s": 1.0048674589925213,
+          "samples": 122
+        },
+        "routes": {
+          "errors": 0,
+          "max_gap_s": 1.0219504999986384,
+          "samples": 122
+        }
+      },
+      "arrival_delay_ms": {
+        "max": 155.262,
+        "p50": 2.475,
+        "p95": 5.056,
+        "p99": 5.523
+      }
+    }
+  }
+}
