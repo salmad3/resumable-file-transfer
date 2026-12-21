@@ -28,6 +28,12 @@ CREATE TABLE transfer.page (
     data bytea NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 65536),
     PRIMARY KEY (tenant, digest, seq),
     FOREIGN KEY (tenant, digest) REFERENCES transfer.object ON DELETE CASCADE
+) WITH (
+    -- A resumed PUT can replace the final page. Reclaim its old TOAST
+    -- chunks earlier and pace background writes alongside replica replay.
+    toast.autovacuum_vacuum_scale_factor = 0.05,
+    toast.autovacuum_vacuum_cost_limit = 80,
+    toast.autovacuum_vacuum_cost_delay = 5
 );
 -- Each native adapter submits a single autocommit statement. The API role
 -- never needs table privileges. Authentication happens in the adapter.
@@ -113,10 +119,6 @@ BEGIN
         END IF;
     END IF;
 
-    -- A read can observe a local change still waiting for replay. Give
-    -- even read-only replies a transactional WAL record so their commit
-    -- waits for the same replay barrier. No identifiers enter the marker.
-    PERFORM pg_logical_emit_message(true, 'transfer', ''::text);
     -- Serialize quota decisions and state changes across all frontends.
     -- Subsequent statements take fresh snapshots at READ COMMITTED.
     IF op IN ('STAT','GET') THEN
@@ -127,76 +129,86 @@ BEGIN
 
     SELECT * INTO item FROM transfer.object WHERE tenant = org AND digest = name;
     exists_already := FOUND;
-    IF op = 'STAT' THEN
-        IF NOT exists_already THEN result := 'ERR MISSING';
-        ELSIF item.published THEN result := 'OK DONE ' || item.bytes;
-        ELSE result := 'OK PART ' || item.bytes;
-        END IF;
-        RETURN;
-    ELSIF op = 'GET' THEN
-        IF NOT exists_already OR NOT item.published THEN result := 'ERR MISSING'; RETURN; END IF;
-        IF pos > item.bytes THEN result := 'ERR OFFSET'; RETURN; END IF;
-        n := least(n, item.bytes - pos);
-        IF n > 0 THEN
-            SELECT substring(string_agg(data, ''::bytea ORDER BY seq)
-                             FROM (pos % 65536) + 1 FOR n) INTO payload
-            FROM transfer.page
-            WHERE tenant = org AND digest = name
-              AND seq BETWEEN pos / 65536 AND (pos + n - 1) / 65536;
-            IF octet_length(payload) IS DISTINCT FROM n THEN
-                RAISE EXCEPTION 'incomplete object';
+    -- Only a logged mutation can return directly. Reads and no-ops
+    -- need a transactional WAL marker to wait for the same replay barrier.
+    <<request>>
+    BEGIN
+        IF op = 'STAT' THEN
+            IF NOT exists_already THEN result := 'ERR MISSING';
+            ELSIF item.published THEN result := 'OK DONE ' || item.bytes;
+            ELSE result := 'OK PART ' || item.bytes;
             END IF;
-        END IF;
-        result := format('OK DATA %s %s', item.bytes, n);
-        RETURN;
-    ELSIF item.published THEN
-        result := 'ERR EXISTS';
-        RETURN;
-    ELSIF op = 'ABORT' THEN
-        DELETE FROM transfer.object WHERE tenant = org AND digest = name;
-        result := CASE WHEN FOUND THEN 'OK' ELSE 'ERR MISSING' END;
-        RETURN;
-    END IF;
-
-    IF pos <> coalesce(item.bytes, 0) THEN result := 'ERR OFFSET'; RETURN; END IF;
-    IF NOT exists_already AND (SELECT count(*) FROM transfer.object WHERE tenant = org) >= capacity THEN
-        result := 'ERR FULL';
-        RETURN;
-    END IF;
-    -- Bound simultaneous large digest buffers across the whole database.
-    -- The two-key lock space does not overlap the tenant locks.
-    IF pos + n = total AND total > 4194304 THEN
-        FOR slot IN 1..2 LOOP
-            reserved := pg_try_advisory_xact_lock(87218, slot);
-            EXIT WHEN reserved;
-        END LOOP;
-        IF NOT reserved THEN result := 'ERR BUSY'; RETURN; END IF;
-    END IF;
-    IF NOT exists_already THEN
-        INSERT INTO transfer.object VALUES (org, name, 0, false);
-    END IF;
-    WHILE consumed < n LOOP
-        take := least(65536 - ((pos + consumed) % 65536), n - consumed);
-        INSERT INTO transfer.page AS p VALUES (
-            org, name, (pos + consumed) / 65536, substring(body FROM consumed + 1 FOR take)
-        ) ON CONFLICT (tenant, digest, seq)
-          DO UPDATE SET data = p.data || excluded.data;
-        consumed := consumed + take;
-    END LOOP;
-    IF pos + n = total THEN
-        SELECT encode(sha256(coalesce(string_agg(data, ''::bytea ORDER BY seq), ''::bytea)), 'hex')
-        INTO actual FROM transfer.page WHERE tenant = org AND digest = name;
-        IF actual <> name THEN
+            EXIT request;
+        ELSIF op = 'GET' THEN
+            IF NOT exists_already OR NOT item.published THEN result := 'ERR MISSING'; EXIT request; END IF;
+            IF pos > item.bytes THEN result := 'ERR OFFSET'; EXIT request; END IF;
+            n := least(n, item.bytes - pos);
+            IF n > 0 THEN
+                SELECT substring(string_agg(data, ''::bytea ORDER BY seq)
+                                 FROM (pos % 65536) + 1 FOR n) INTO payload
+                FROM transfer.page
+                WHERE tenant = org AND digest = name
+                  AND seq BETWEEN pos / 65536 AND (pos + n - 1) / 65536;
+                IF octet_length(payload) IS DISTINCT FROM n THEN
+                    RAISE EXCEPTION 'incomplete object';
+                END IF;
+            END IF;
+            result := format('OK DATA %s %s', item.bytes, n);
+            EXIT request;
+        ELSIF item.published THEN
+            result := 'ERR EXISTS';
+            EXIT request;
+        ELSIF op = 'ABORT' THEN
+            IF NOT exists_already THEN result := 'ERR MISSING'; EXIT request; END IF;
             DELETE FROM transfer.object WHERE tenant = org AND digest = name;
-            result := 'ERR DIGEST';
+            result := 'OK';
             RETURN;
         END IF;
-        result := 'OK DONE ' || total;
-    ELSE
-        result := 'OK PART ' || (pos + n);
-    END IF;
-    UPDATE transfer.object SET bytes = pos + n, published = (pos + n = total)
-    WHERE tenant = org AND digest = name;
+
+        IF pos <> coalesce(item.bytes, 0) THEN result := 'ERR OFFSET'; EXIT request; END IF;
+        IF NOT exists_already AND (SELECT count(*) FROM transfer.object WHERE tenant = org) >= capacity THEN
+            result := 'ERR FULL';
+            EXIT request;
+        END IF;
+        -- Bound simultaneous large digest buffers across the whole database.
+        -- The two-key lock space does not overlap the tenant locks.
+        IF pos + n = total AND total > 4194304 THEN
+            FOR slot IN 1..2 LOOP
+                reserved := pg_try_advisory_xact_lock(87218, slot);
+                EXIT WHEN reserved;
+            END LOOP;
+            IF NOT reserved THEN result := 'ERR BUSY'; EXIT request; END IF;
+        END IF;
+        IF NOT exists_already THEN
+            INSERT INTO transfer.object VALUES (org, name, pos + n, pos + n = total);
+        END IF;
+        WHILE consumed < n LOOP
+            take := least(65536 - ((pos + consumed) % 65536), n - consumed);
+            INSERT INTO transfer.page AS p VALUES (
+                org, name, (pos + consumed) / 65536, substring(body FROM consumed + 1 FOR take)
+            ) ON CONFLICT (tenant, digest, seq)
+              DO UPDATE SET data = p.data || excluded.data;
+            consumed := consumed + take;
+        END LOOP;
+        IF pos + n = total THEN
+            SELECT encode(sha256(coalesce(string_agg(data, ''::bytea ORDER BY seq), ''::bytea)), 'hex')
+            INTO actual FROM transfer.page WHERE tenant = org AND digest = name;
+            IF actual <> name THEN
+                DELETE FROM transfer.object WHERE tenant = org AND digest = name;
+                result := 'ERR DIGEST';
+                RETURN;
+            END IF;
+            result := 'OK DONE ' || total;
+        ELSE
+            result := 'OK PART ' || (pos + n);
+        END IF;
+        IF exists_already THEN
+            UPDATE transfer.object SET bytes = pos + n, published = (pos + n = total)
+            WHERE tenant = org AND digest = name;
+        END IF;
+        RETURN;
+    END request;
+    PERFORM pg_logical_emit_message(true, 'transfer', ''::text);
 END;
 $$;
 REVOKE ALL ON FUNCTION transfer.apply(text,text,integer,text,bytea) FROM PUBLIC;

@@ -57,6 +57,11 @@ class Scenario:
             == b"OK PART 7\n"
         )
 
+    def missing_during_pause(self, lang, token):
+        assert (
+            self.app.request(lang, "ABORT " + "0" * 64, token=token) == b"ERR MISSING\n"
+        )
+
     def during_pause(self, lang, i):
         body = bytes([i])
         assert (

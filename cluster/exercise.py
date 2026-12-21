@@ -33,16 +33,16 @@ def snapshot(app, primary):
 
 
 def replica_barrier(app, state):
-    """Check both mutation and read visibility while the standby cannot apply."""
+    """Check mutations, reads and rejected changes while the standby cannot apply."""
     # Start the monitor only after this check. Its probes are transactions
-    # and could otherwise be mistaken for one of these six requests.
+    # and could otherwise be mistaken for one of these nine requests.
     primary, replica = app.lab.a, app.lab.b
     replica.query("SELECT pg_wal_replay_pause()")
     wait_for(
         lambda: replica.query("SELECT pg_get_wal_replay_pause_state()") == "paused",
         "unable to pause replay",
     )
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=9) as pool:
         try:
             pending = [
                 pool.submit(state.during_pause, lang, i)
@@ -53,12 +53,19 @@ def replica_barrier(app, state):
                 value = primary.query(
                     "SELECT count(*) FROM pg_stat_activity WHERE usename='service' AND wait_event='SyncRep'"
                 )
-                return int(value) == 6
+                return int(value) == 9
 
             pending += [pool.submit(state.check, lang) for lang in LANGUAGES]
+            # Use independent tenants so that a blocked write cannot mask
+            # a missing replay fence on the no-op branch.
+            tokens = app.accounts.read_text().splitlines()[: len(LANGUAGES)]
+            pending += [
+                pool.submit(state.missing_during_pause, lang, token)
+                for lang, token in zip(LANGUAGES, tokens, strict=True)
+            ]
             wait_for(waiting, "requests bypassed replication", seconds=2)
             health = snapshot(app, primary)
-            assert health["sync_waiters"] == 6
+            assert health["sync_waiters"] == 9
             assert health["synchronous_standbys"] == 1
             assert health["replay_backlog_bytes"] > 0
             if any(task.done() for task in pending):
