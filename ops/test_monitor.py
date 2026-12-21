@@ -25,6 +25,9 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(probe.ready())
         self.assertEqual(probe.last_success, 0)
         self.assertEqual(probe.counts, {"timeout": 1})
+        self.assertEqual(probe.late_successes, 1)
+        probe.record(time.monotonic() - 4, "timeout")
+        self.assertEqual(probe.late_successes, 1)
 
     def test_metrics_have_a_fixed_label_set(self):
         probes = {name: Probe() for name in BACKENDS}

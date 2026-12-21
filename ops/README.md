@@ -98,6 +98,12 @@ scrape_configs:
       - targets: ["127.0.0.1:9112"]
 ```
 
+* Compare `file_transfer_probe_start_delay_seconds` with probe duration.
+  A late start means the monitor could not begin on time. A late reply
+  can include time the monitor spent waiting to run again.
+  `file_transfer_probe_late_replies_total` counts valid replies that
+  missed the deadline. They still fail readiness.
+
 * When a server drops out, inspect `file_transfer_probes_total` by
   `backend` and `result`. A reply failure can mean the wrong key was installed,
   the reserved digest exists or the database refused the request.

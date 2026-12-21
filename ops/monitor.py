@@ -27,13 +27,17 @@ class Probe:
     finished: float = 0.0
     last_success: float = 0.0
     passed: bool = False
+    start_delay: float = 0.0
+    late_successes: int = 0
 
     def ready(self):
         return self.passed and time.monotonic() - self.finished < MAX_AGE
 
     async def run(self, port, packet):
+        due = time.monotonic()
         while True:
             started = time.monotonic()
+            self.start_delay = max(0.0, started - due)
             try:
                 result = await asyncio.wait_for(check(port, packet), timeout=INTERVAL)
             except asyncio.TimeoutError:
@@ -41,13 +45,16 @@ class Probe:
             except OSError:
                 result = "transport"
             self.record(started, result)
-            await asyncio.sleep(max(0, INTERVAL - self.duration))
+            due = max(started + INTERVAL, self.finished)
+            await asyncio.sleep(max(0, due - time.monotonic()))
 
     def record(self, started, result):
         self.finished = time.monotonic()
         self.duration = self.finished - started
         # An event loop pause can delay the timeout callback past a buffered reply.
         if self.duration > INTERVAL:
+            if result == "success":
+                self.late_successes += 1
             result = "timeout"
         self.counts[result] += 1
         self.passed = result == "success"
@@ -74,6 +81,16 @@ def metrics(probes):
     lines = []
     for suffix, description, read in (
         (
+            "probe_start_delay_seconds",
+            "Seconds late starting the current probe.",
+            lambda p: p.start_delay,
+        ),
+        (
+            "probe_late_replies_total",
+            "Successful replies that missed the probe deadline.",
+            lambda p: p.late_successes,
+        ),
+        (
             "backend_ready",
             "One when the latest probe succeeded and remains fresh.",
             lambda p: int(p.ready()),
@@ -91,7 +108,8 @@ def metrics(probes):
     ):
         metric = f"{PREFIX}_{suffix}"
         lines.append(f"# HELP {metric} {description}")
-        lines.append(f"# TYPE {metric} gauge")
+        kind = "counter" if suffix.endswith("_total") else "gauge"
+        lines.append(f"# TYPE {metric} {kind}")
         for name, probe in probes.items():
             lines.append(f'{metric}{{backend="{name}"}} {read(probe)}')
     metric = f"{PREFIX}_probes_total"
