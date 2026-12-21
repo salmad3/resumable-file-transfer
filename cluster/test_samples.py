@@ -53,6 +53,12 @@ DB = {
     "oldest_waiting_query_ms": 3.2,
     "replicas": [STANDBY],
 }
+LIVE = DB | {
+    "wal_io_waiters": 2,
+    "wal_lwlock_waiters": 3,
+    "lock_waiters": 4,
+    "replicas": [STANDBY | {"write": "1/8"}],
+}
 
 
 def monitor():
@@ -130,6 +136,44 @@ class Samples(unittest.TestCase):
                 healthy("replication", sample, 101)
         with self.assertRaises(ValueError):
             json.loads('{"sessions": 1, "sessions": 2}', object_pairs_hook=unique)
+
+    def test_service_waits_and_write_position(self):
+        self.assertTrue(healthy("replication", LIVE, 101))
+        next_row = LIVE | {"db_time": 101, "wal_io_waiters": 0}
+        self.assertTrue(healthy("replication", next_row, 102, LIVE))
+        for before, after in ((DB, LIVE), (LIVE, DB)):
+            with self.assertRaisesRegex(ValueError, "format changed"):
+                healthy("replication", after, 102, before)
+        for invalid in (
+            LIVE | {"sessions": 9},
+            LIVE | {"wal_io_waiters": True},
+            LIVE | {"wal_lwlock_waiters": 0.5},
+            LIVE | {"lock_waiters": -1},
+            LIVE | {"replicas": [STANDBY]},
+            DB | {"replicas": LIVE["replicas"]},
+            DB | {"wal_io_waiters": 0},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                healthy("replication", invalid, 101)
+        for write in (None, "0/FFFFFFFF", "1/11", "1/7"):
+            current = next_row | {"replicas": [STANDBY | {"write": write}]}
+            with self.subTest(write=write):
+                self.assertFalse(healthy("replication", current, 102, LIVE))
+
+    def test_live_sampler_rejects_legacy_records(self):
+        app = SimpleNamespace(metrics=0, traffic=1)
+        writer = SimpleNamespace(query=lambda sql: json.dumps(DB))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("observations.scrape", return_value=(200, monitor())),
+            patch("observations.metric", return_value=UP),
+            patch("observations.time.time", return_value=101),
+        ):
+            with observe(Path(tmp), writer, app) as summary:
+                pass
+            result = summary["replication"]
+            self.assertGreaterEqual(result["samples"], 2)
+            self.assertEqual(result["errors"], result["samples"])
 
     def test_timeout_fails_this_sample_then_opens_a_new_session(self):
         sessions = [MagicMock(), MagicMock()]
@@ -241,7 +285,7 @@ class Samples(unittest.TestCase):
         app = SimpleNamespace(metrics=0, traffic=1)
         clock = iter(range(100, 200))
         writer = SimpleNamespace(
-            query=lambda sql: json.dumps(DB | {"db_time": next(clock)})
+            query=lambda sql: json.dumps(LIVE | {"db_time": next(clock)})
         )
         with (
             tempfile.TemporaryDirectory() as tmp,

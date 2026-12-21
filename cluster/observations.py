@@ -9,6 +9,7 @@ import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
+from itertools import pairwise
 from threading import Barrier, Event
 
 from fence import _position
@@ -52,12 +53,15 @@ SELECT json_build_object(
  'db_time', extract(epoch FROM clock_timestamp()),
  'sessions', count(*),
  'waiting', count(*) FILTER (WHERE wait_event='SyncRep'),
+ 'wal_io_waiters', count(*) FILTER (WHERE wait_event_type='IO' AND wait_event ILIKE 'wal%'),
+ 'wal_lwlock_waiters', count(*) FILTER (WHERE wait_event_type='LWLock' AND wait_event ILIKE 'wal%'),
+ 'lock_waiters', count(*) FILTER (WHERE wait_event_type='Lock'),
  'oldest_waiting_query_ms', max(extract(epoch FROM clock_timestamp()-query_start)*1000)
     FILTER (WHERE wait_event='SyncRep'),
 {storage}
  'replicas', (SELECT coalesce(json_agg(json_build_object(
     'state',state, 'sync',sync_state,
-    'sent',sent_lsn, 'flush',flush_lsn, 'replay',replay_lsn,
+    'sent',sent_lsn, 'write',write_lsn, 'flush',flush_lsn, 'replay',replay_lsn,
     'lag_bytes',pg_wal_lsn_diff(sent_lsn,replay_lsn)
    )), '[]'::json) FROM pg_stat_replication)
 ) FROM pg_stat_activity WHERE usename='service';
@@ -71,7 +75,16 @@ RESULTS = {"success", "timeout", "transport", "reply"}
 COUNTERS = RESULTS | {"probe_late_replies_total"}
 FAILURES = COUNTERS - {"success"}
 LAST_SUCCESS = "probe_last_success_timestamp_seconds"
-WAL = ("sent", "flush", "replay")
+LEGACY_WAL = ("sent", "flush", "replay")
+WAL = ("sent", "write", "flush", "replay")
+WAIT_COUNTS = {"wal_io_waiters", "wal_lwlock_waiters", "lock_waiters"}
+DATABASE_FIELDS = {
+    "db_time",
+    "sessions",
+    "waiting",
+    "oldest_waiting_query_ms",
+    "replicas",
+}
 STORAGE_TIMES = {"wal_write_ms", "wal_sync_ms"}
 STORAGE_COUNTS = {
     "wal_bytes",
@@ -186,7 +199,7 @@ def synchronous(row, previous):
     if (
         not isinstance(row, dict)
         or row.keys() - {"storage"}
-        != {"db_time", "sessions", "waiting", "oldest_waiting_query_ms", "replicas"}
+        not in (DATABASE_FIELDS, DATABASE_FIELDS | WAIT_COUNTS)
         or not number(row["db_time"])
         or not row["db_time"]
         or not count(row["sessions"])
@@ -195,10 +208,17 @@ def synchronous(row, previous):
         or not isinstance(row["replicas"], list)
     ):
         raise ValueError("invalid database sample")
-    # A recording may predate storage counters. Never accept a partial
-    # set or a change of format in the middle of a run.
-    if previous is not None and ("storage" in row) != ("storage" in previous):
+    # Older recordings lack both the extra wait counts and write_lsn.
+    if previous is not None and row.keys() != previous.keys():
         raise ValueError("database sample format changed")
+    wal = LEGACY_WAL
+    if WAIT_COUNTS.issubset(row):
+        wal = WAL
+        # A backend can report at most one wait event in this snapshot.
+        if any(type(row[k]) is not int or row[k] < 0 for k in WAIT_COUNTS) or (
+            row["waiting"] + sum(row[k] for k in WAIT_COUNTS) > row["sessions"]
+        ):
+            raise ValueError("invalid service wait counts")
     if "storage" in row:
         storage = row["storage"]
         if (
@@ -228,23 +248,24 @@ def synchronous(row, previous):
         "state",
         "sync",
         "lag_bytes",
-        *WAL,
+        *wal,
     }:
         raise ValueError("incomplete standby sample")
     if replica["state"] != "streaming" or replica["sync"] != "sync":
         return False
-    if any(replica[key] is None for key in WAL):
+    if any(replica[key] is None for key in wal):
         return False
-    positions = tuple(_position(replica[key]) for key in WAL)
+    positions = tuple(_position(replica[key]) for key in wal)
     # This phase keeps the same writer, standby and timeline throughout.
     if previous and len(previous["replicas"]) == 1:
         last = previous["replicas"][0]
-        for field, position in zip(WAL, positions, strict=True):
+        for field, position in zip(wal, positions, strict=True):
             if last[field] is not None and position < _position(last[field]):
                 return False
-    sent, flush, replay = positions
+    sent, replay = positions[0], positions[-1]
     return (
-        sent >= flush >= replay > 0
+        replay > 0
+        and all(a >= b for a, b in pairwise(positions))
         and count(replica["lag_bytes"])
         and replica["lag_bytes"] == sent - replay
     )
@@ -277,7 +298,11 @@ def record(path, read, done, source=None, baseline=None):
             start = time.monotonic()
             gap = max(gap, start - last)
             last = start
-            row = {"unix_time": time.time(), "late_ms": round((start - due) * 1000, 2)}
+            row = {
+                "unix_time": time.time(),
+                "monotonic": start,
+                "late_ms": round((start - due) * 1000, 2),
+            }
             try:
                 value = read()
                 ok = source is None or healthy(source, value, time.time(), previous)
@@ -412,6 +437,8 @@ def observe(folder, writer, app, *, storage=None):
 
         def replication():
             row = json.loads(execute(query), object_pairs_hook=unique)
+            if not WAIT_COUNTS.issubset(row):
+                raise ValueError("missing service wait counts")
             if required and row.get("storage", {}).keys() != required:
                 raise ValueError("missing storage counters")
             return row

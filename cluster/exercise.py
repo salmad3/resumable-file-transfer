@@ -11,8 +11,32 @@ from threading import Barrier
 
 from lab import database, wait_for
 from limits import check_limits
+from observations import SAMPLE
 from scenario import SCHEMA, Scenario
 from stack import LANGUAGES, LIMIT, running, scrape
+
+
+def check_wait_counts(primary):
+    # Run the actual observation query. PostgreSQL spells the IO wait
+    # WalWrite and the lightweight lock WALWrite on the same server.
+    fixture = """
+    WITH pg_stat_activity(usename, wait_event_type, wait_event, query_start) AS (
+        SELECT who, kind, event, statement_timestamp()
+        FROM (VALUES
+            ('service', 'IO', 'WalSync'),
+            ('service', 'IO', 'WalWrite'),
+            ('service', 'IO', 'DataFileWrite'),
+            ('service', 'LWLock', 'WALWrite'),
+            ('service', 'Lock', 'advisory'),
+            ('service', 'IPC', 'SyncRep'),
+            ('other', 'IO', 'WalSync')
+        ) AS waits(who, kind, event)
+    )
+    """
+    row = json.loads(primary.query(fixture + SAMPLE.format(storage="")))
+    assert row["sessions"] == 6
+    assert row["waiting"] == row["wal_lwlock_waiters"] == row["lock_waiters"] == 1
+    assert row["wal_io_waiters"] == 2
 
 
 def snapshot(app, primary):
@@ -292,6 +316,7 @@ def main():
     if not __debug__:
         parser.error("tests require Python assertions")
     with database(SCHEMA, LIMIT) as lab, running(lab) as app:
+        check_wait_counts(lab.a)
         state = Scenario(app)
         state.prepare()
         print("verified shared state and tenant isolation", flush=True)
