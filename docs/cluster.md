@@ -12,7 +12,7 @@ and [restores a backup](restore.md) after running the [tenant workload](fleet.md
 ## Try a writer failure
 
 Use the [build toolchain](verification.md) with libpq headers, `promtool`,
-HAProxy 3.2 with `+PROMEX` and PostgreSQL 16 or 18. Put `initdb`, `pg_ctl`,
+HAProxy 3.2 with `+PROMEX` and PostgreSQL 16 through 18. Put `initdb`, `pg_ctl`,
 `pg_basebackup` and `psql` from the same installation on `PATH`. Run as an
 unprivileged user with a writable `/tmp`. The TLS run also needs NGINX with
 the stream and stream TLS modules. See the [CI configuration](../.github/workflows/verify.yml)
@@ -186,11 +186,45 @@ checker cannot inspect this database.
    connections available. A stalled replay can hold database sessions even
    after application deadlines expire.
 
-Each process can hold up to 32 request sessions. Allow at least 96 for
-three busy processes, plus monitoring, replication and administrative
-capacity. Cap the service login to preserve operator access during
-a replay stall. Bound connection admission at the edge. Size remaining
-headroom from observed demand, including pending commits.
+## Budget connections across both routes
+
+Set `DB_SESSIONS` on each replicated server before startup. Use an integer
+from 4 through 32 without leading zeros. Each server starts that many
+request workers and defaults to 32. Go also applies the same limit to its
+pgx connection pool. Each tenant can occupy a quarter of the worker count,
+rounded down, including queued requests. Local storage builds ignore
+this setting.
+
+The [database tests](../tests/postgres_contract.py) hold reads on an
+advisory lock with limits of 4, 8 and 11 workers. One tenant fills its
+allowance first. The next request from that tenant must return `ERR BUSY`
+while other tenants can still use the remaining workers. Once every
+worker is busy, a new tenant can queue its allowance. The next read
+must fail before the controller releases the lock.
+
+The lab gives the service login 96 connections. Two ingress stacks with
+three servers each could request 192. Setting `DB_SESSIONS=8` on all six
+budgets 48 connections and leaves 48 for overlap. The setting bounds
+client concurrency. PostgreSQL may still retain earlier sessions waiting
+for replication after the client closes. Keep the database role limit
+and reserve separate capacity for administrators and replication.
+
+Run `make verify-ingress` with the [client fallback](client-failover.md)
+dependencies installed. The drill freezes one monitor while NGINX still
+accepts connections. A read must cross to the healthy route. A write
+that loses its reply must stop with an unknown outcome.
+
+The drill then pauses standby replay and submits six writes from
+distinct tenants to each of the six servers. Both proxies must withdraw
+all routes. The controller samples the service login's connection count
+every half second and rejects a sample at the 96-session ceiling. After
+replay resumes, it checks all 36 writes without resubmitting them.
+
+Finally it stops the first stack between commands. Through the remaining
+route, the client resumes at byte offset 65,535 and verifies
+the full download.
+The drill checks continuity for one client. Measure survivor capacity
+under sustained traffic before sizing a deployment.
 
 The automated fence can stop only a QEMU guest that this controller
 started. Use a writer manager with authority over the actual hosts and

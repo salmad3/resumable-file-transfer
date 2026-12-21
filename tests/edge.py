@@ -48,7 +48,7 @@ def proxy(base, backend, *, unix=False):
             "-days",
             "1",
             "-subj",
-            "/CN=localhost",
+            f"/CN=localhost-{port}",
             "-addext",
             "subjectAltName=IP:127.0.0.1",
             "-keyout",
