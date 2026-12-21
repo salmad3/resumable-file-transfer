@@ -1,0 +1,58 @@
+package main
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestManifestRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts")
+	previous, current := strings.Repeat("1", 64), strings.Repeat("b", 64)
+	oldHash, newHash := sha256.Sum256([]byte(previous)), sha256.Sum256([]byte(current))
+	data := fmt.Sprintf("%x north editor\n%x north editor\n", oldHash, newHash)
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	accounts, n, err := loadManifest(path)
+	if err != nil || n != 1 {
+		t.Fatalf("load: %v, tenants=%d", err, n)
+	}
+	a, first := authenticate(accounts, []byte(previous))
+	b, second := authenticate(accounts, []byte(current))
+	if !first || !second || a != b || a.principal != "editor" {
+		t.Fatal("principal changed during key rotation")
+	}
+	if _, ok := authenticate(accounts, []byte(strings.ToUpper(current))); ok {
+		t.Fatal("accepted uppercase secret")
+	}
+}
+
+func TestCanonicalNumbers(t *testing.T) {
+	for _, s := range []string{"", "00", "+1", "-1", " 1", "1_", "65", "18446744073709551616"} {
+		if _, ok := decimal(s, 64); ok {
+			t.Fatalf("accepted %q", s)
+		}
+	}
+	if n, ok := decimal("64", 64); !ok || n != 64 {
+		t.Fatal("inclusive maximum")
+	}
+}
+
+func TestAdmissionCountsQueuedWork(t *testing.T) {
+	d := dispatcher{jobs: make(chan *request, tenantLimit+1), active: make([]int, 2)}
+	for range tenantLimit {
+		if !d.admit(&request{tenant: 0}) {
+			t.Fatal("rejected under quota")
+		}
+	}
+	if d.admit(&request{tenant: 0}) || !d.admit(&request{tenant: 1}) {
+		t.Fatal("incorrect per-tenant admission")
+	}
+	if d.admit(&request{tenant: 1}) || d.active[1] != 1 {
+		t.Fatal("rejected work consumed a permit")
+	}
+}

@@ -35,3 +35,16 @@ sanitize: build/sanitize
 
 clean:
 	rm -rf build
+
+.PHONY: go test-go race
+go: build/go-server
+build/go-server: $(wildcard go/*.go) go/go.mod Makefile | build
+	cd go && go build -trimpath -o ../$@ .
+
+test-go: go
+	cd go && go vet ./... && go test ./...
+	SERVER=build/go-server $(TEST)
+
+race: | build
+	cd go && go test -race ./... && go build -race -o ../build/race .
+	GORACE=atexit_sleep_ms=0 SERVER=build/race $(TEST)
