@@ -1,0 +1,286 @@
+{
+  "toolchain": "go version go1.27.4 darwin/arm64",
+  "sites": 10,
+  "trials": [
+    {
+      "architecture": "arm64",
+      "binary": "native",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 140.039,
+          "p50": 97.776,
+          "p95": 126.116,
+          "p99": 134.748
+        },
+        "requests": 256,
+        "seconds": 1.613416
+      },
+      "requests": 768,
+      "requests_per_second": 457.4,
+      "rounds": 1,
+      "rss_after_workload_kib": 13792,
+      "seconds": 1.679165,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 4.603,
+          "p50": 1.798,
+          "p95": 3.124,
+          "p99": 3.537
+        },
+        "requests": 512,
+        "seconds": 0.065749
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "plain",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 7.407,
+          "p50": 2.857,
+          "p95": 6.312,
+          "p99": 7.218
+        },
+        "requests": 256,
+        "seconds": 0.053587
+      },
+      "requests": 768,
+      "requests_per_second": 6638.4,
+      "rounds": 1,
+      "rss_after_workload_kib": 13424,
+      "seconds": 0.11569,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 3.629,
+          "p50": 1.713,
+          "p95": 2.865,
+          "p99": 3.335
+        },
+        "requests": 512,
+        "seconds": 0.062103
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "plain",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 7.568,
+          "p50": 2.784,
+          "p95": 5.439,
+          "p99": 6.973
+        },
+        "requests": 256,
+        "seconds": 0.051014
+      },
+      "requests": 768,
+      "requests_per_second": 6711.9,
+      "rounds": 1,
+      "rss_after_workload_kib": 13824,
+      "seconds": 0.114423,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 4.404,
+          "p50": 1.745,
+          "p95": 2.946,
+          "p99": 3.315
+        },
+        "requests": 512,
+        "seconds": 0.063409
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "native",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 157.328,
+          "p50": 103.587,
+          "p95": 139.974,
+          "p99": 154.775
+        },
+        "requests": 256,
+        "seconds": 1.728209
+      },
+      "requests": 768,
+      "requests_per_second": 430.6,
+      "rounds": 1,
+      "rss_after_workload_kib": 14096,
+      "seconds": 1.78359,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 3.574,
+          "p50": 1.518,
+          "p95": 2.397,
+          "p99": 2.997
+        },
+        "requests": 512,
+        "seconds": 0.055381
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "native",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 158.085,
+          "p50": 95.718,
+          "p95": 130.917,
+          "p99": 154.814
+        },
+        "requests": 256,
+        "seconds": 1.609761
+      },
+      "requests": 768,
+      "requests_per_second": 459.5,
+      "rounds": 1,
+      "rss_after_workload_kib": 13888,
+      "seconds": 1.671387,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 4.119,
+          "p50": 1.689,
+          "p95": 2.713,
+          "p99": 3.137
+        },
+        "requests": 512,
+        "seconds": 0.061626
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "plain",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 7.823,
+          "p50": 2.99,
+          "p95": 6.241,
+          "p99": 7.071
+        },
+        "requests": 256,
+        "seconds": 0.054935
+      },
+      "requests": 768,
+      "requests_per_second": 6474.0,
+      "rounds": 1,
+      "rss_after_workload_kib": 13840,
+      "seconds": 0.118628,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 3.6,
+          "p50": 1.748,
+          "p95": 2.981,
+          "p99": 3.341
+        },
+        "requests": 512,
+        "seconds": 0.063693
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "plain",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 8.45,
+          "p50": 2.983,
+          "p95": 5.51,
+          "p99": 7.947
+        },
+        "requests": 256,
+        "seconds": 0.05456
+      },
+      "requests": 768,
+      "requests_per_second": 6489.4,
+      "rounds": 1,
+      "rss_after_workload_kib": 13568,
+      "seconds": 0.118347,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 3.828,
+          "p50": 1.813,
+          "p95": 2.901,
+          "p99": 3.17
+        },
+        "requests": 512,
+        "seconds": 0.063787
+      },
+      "workers": 16
+    },
+    {
+      "architecture": "arm64",
+      "binary": "native",
+      "burst": null,
+      "headers": 0,
+      "logical_cpus": 14,
+      "publish": {
+        "latency_ms": {
+          "max": 141.375,
+          "p50": 89.682,
+          "p95": 123.024,
+          "p99": 140.931
+        },
+        "requests": 256,
+        "seconds": 1.508465
+      },
+      "requests": 768,
+      "requests_per_second": 490.1,
+      "rounds": 1,
+      "rss_after_workload_kib": 14144,
+      "seconds": 1.567131,
+      "system": "Darwin",
+      "tenants": 256,
+      "verify": {
+        "latency_ms": {
+          "max": 4.042,
+          "p50": 1.586,
+          "p95": 2.652,
+          "p99": 3.213
+        },
+        "requests": 512,
+        "seconds": 0.058666
+      },
+      "workers": 16
+    }
+  ]
+}

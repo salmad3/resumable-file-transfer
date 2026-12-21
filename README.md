@@ -1,0 +1,77 @@
+# File transfer
+
+A file upload can start on the C server, resume in Go and finish with
+a verified download from Rust. All three implementations use the same
+wire format and local disk layout. Only one server can own the store
+at a time.
+
+[Storage protocol](docs/storage.md) · [Client](docs/client.md) · [Operations](docs/operations.md) · [Load test](docs/scale.md)
+
+## What survives a restart?
+
+The original sender wrote a full 256-byte block even when it had one byte
+left. A 257-byte file could arrive as 512 bytes. The [restart test](tests/compare.py)
+uses that last byte to check exactly where an interrupted upload resumes.
+
+| Step | What the next process sees |
+| --- | --- |
+| Upload the first 256 bytes, then kill the server | `STAT` reports `PART 256`. Readers cannot see the object. |
+| Restart in another language and send the last byte | The server verifies the complete SHA-256 digest and publishes 257 bytes. |
+| Kill the writer and start the third implementation | A reader in the same tenant gets the original bytes. A different tenant gets `MISSING`. |
+
+All six orders passed. The same test checks that a second writer cannot
+open the store while the first owns it.
+
+## Try a transfer
+
+Use a C17 compiler, Make, pkg-config, OpenSSL 3 development headers and
+Python 3.10 or later. Run these commands from the repository root.
+The setup command requires a new directory.
+
+```sh
+make c
+python3 tools/provision.py build/lab north/sender north/reader
+build/c-server 9100 build/lab/accounts build/lab/data 8
+```
+
+In another terminal at the same root, send this README and compare the
+download byte for byte.
+
+```sh
+python3 -m client --port 9100 --token-file build/lab/keys/north/sender.key put README.md
+digest=$(openssl dgst -sha256 -r README.md | cut -d ' ' -f 1)
+python3 -m client --port 9100 --token-file build/lab/keys/north/reader.key get "$digest" build/copy.md
+cmp README.md build/copy.md
+```
+
+Interrupt a larger upload and run `put` again with the same file. The
+client asks for the stored offset before sending more data. Downloads
+verify the digest before creating the destination and refuse to overwrite
+an existing path.
+
+## Where writes spend time
+
+On this Mac, writing fresh objects took substantially longer in Go.
+Changing only the sync calls in a temporary Go build moved the median
+time for 256 publications from 1.61 seconds to 0.054 seconds. The server
+keeps Go’s native sync behavior. The [paired experiment](docs/sync.md)
+explains what each build asks of the filesystem.
+
+## Verify the implementations
+
+```sh
+make test-c     # C server and Python clients
+make ports      # Build C, Go and Rust
+make compare    # Switch writers and compare replies
+make verify     # Include fault injection, sanitizers and Go race detection
+```
+
+The [verification guide](docs/verification.md) covers toolchains, TLS
+and the [10,000-tenant trial](docs/scale.md). Each tenant has its own
+object quota. Principals in the same tenant share access to uploads.
+The current limits are 64 MiB per object and 1 MiB per chunk.
+
+The backend binds to loopback and assumes a trusted local filesystem.
+It has no replication or online deletion of published objects. Review
+[capacity and recovery](docs/storage.md#disk-layout-and-recovery)
+before using it with valuable data.
