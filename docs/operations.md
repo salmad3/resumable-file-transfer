@@ -37,6 +37,8 @@ Restart the shard, migrate the client and restart again with the old
 digest removed. A running process keeps its original credentials. Plan
 for downtime and verify the old key returns `ERR AUTH`. Never reassign a
 tenant name to a different organization while its data still exists.
+The [rotation test](../tests/test_rotation.py) resumes a single upload
+across both restarts and checks that the retired key loses access.
 
 ## Request framing
 
@@ -64,7 +66,9 @@ A five-second socket deadline starts at accept. A partial header stays
 outside the worker pool. Each tenant may occupy eight places across
 running and queued commands. There are 32 workers. The process reserves
 160 descriptors for worker sockets, storage handles and runtime use.
-It refuses to start with a soft descriptor limit below 256.
+The effective soft limit must be at least 256. Go can raise the soft
+limit before the server starts. To apply the same budget to all three
+implementations, set both the soft and hard limits on the service process.
 
 | Descriptor limit at startup | Queue slots | Incomplete headers |
 | --- | ---: | --- |
@@ -92,7 +96,9 @@ For a dynamic stream module set `NGINX_STREAM_MODULE` to its absolute path.
 
 The example runs in the foreground for the test. It accepts TLS 1.3
 and [limits concurrent connections](https://nginx.org/en/docs/stream/ngx_stream_limit_conn_module.html)
-by source IP. Multiple clients can share one address. The
+to 64 per source IP. Clients behind a shared gateway draw from the
+same allowance. A connection can close at the proxy before the backend
+receives a command, without an application-level error. The
 [proxy timeout](https://nginx.org/en/docs/stream/ngx_stream_proxy_module.html#proxy_timeout)
 applies to idle intervals on the proxied connection. The application
 still enforces its own deadline.
