@@ -18,6 +18,7 @@ for folder in ("bench", "tests"):
 
 import fleet  # noqa: E402
 import population  # noqa: E402
+from disk_trace import complete_disks, trace_disks  # noqa: E402
 from edge import proxy  # noqa: E402
 from fence import Refused, watch  # noqa: E402
 from guest_restore import RESTORED  # noqa: E402
@@ -316,7 +317,7 @@ def faults(base, app, state, hosts, vms, lan, route, *, power_loss=False):
     return report
 
 
-def workload(options, guest, app, private, writer):
+def workload(options, guest, app, private, writer, disks):
     progress("starting the TLS workload from a fourth guest")
     base = app.lab.base
     with ExitStack() as resources:
@@ -331,15 +332,23 @@ def workload(options, guest, app, private, writer):
         guest.run("cat > server.crt", (base / "server.crt").read_text())
         resources.enter_context(reverse(guest, 9443, ingress))
         resources.enter_context(reverse(guest, 9111, f"127.0.0.1:{app.traffic}"))
+
+        def timed(step):
+            if not disks:
+                return measure(step, guest, writer, app)
+            nodes, before = disks
+            with trace_disks(step.evidence, nodes, before) as trace:
+                report, window = measure(step, guest, writer, app)
+            report["disk_samples"] = trace
+            if not complete_disks(trace, step.seconds):
+                report["passed"] = False
+            return report, window
+
         if options.screen:
-            return options.pair.screen(
-                options, lambda step: measure(step, guest, writer, app)
-            )
+            return options.pair.screen(options, timed)
         if options.pair:
-            return options.pair.concurrent(
-                options, lambda step: measure(step, guest, writer, app)
-            )
-        report, _ = measure(options, guest, writer, app)
+            return options.pair.concurrent(options, timed)
+        report, _ = timed(options)
         return report
 
 
@@ -552,7 +561,10 @@ def exercise(options, base, cleanup):
     report["isolate_dispatch"] = options.isolate_dispatch
     nodes = (hosts.b, hosts.c)
     before = {node.name: storage_snapshot(node, options.separate_wal) for node in nodes}
-    report["workload"] = workload(options, client, app, private, hosts.b)
+    trace = options.separate_wal and options.evidence and not options.screen
+    report["workload"] = workload(
+        options, client, app, private, hosts.b, (nodes, before) if trace else None
+    )
     report["disks"] = {}
     for node in nodes:
         start = before[node.name]
