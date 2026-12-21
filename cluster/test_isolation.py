@@ -1,5 +1,6 @@
 """Verify storage and dispatch evidence without starting a VM."""
 
+import shlex
 import subprocess
 import unittest
 from types import SimpleNamespace
@@ -29,6 +30,22 @@ class Isolation(unittest.TestCase):
         )
         self.assertEqual(backup_failure("private"), "unclassified error")
         self.assertEqual(backup_failure(None), "unclassified error")
+
+    def test_failed_seed_never_creates_standby_signal(self):
+        replica = node("c")
+        replica.guest.wal_buffers = "8MB"
+        replica.guest.run = Mock(
+            side_effect=["", subprocess.CalledProcessError(23, [])]
+        )
+        with self.assertRaisesRegex(RuntimeError, "seed failed"):
+            replica.start(source=node(), password="test")
+
+        # Run the exact guest shell fragment without sudo or a live database.
+        cmd = shlex.split(replica.guest.run.call_args.args[0])
+        shell = cmd[cmd.index("sh") :]
+        shell[-1] = "pg_basebackup() { return 23; }; touch() { exit 91; }; " + shell[-1]
+        run = subprocess.run(shell, env={"PGDATA": "/unused"}, timeout=5, check=False)
+        self.assertEqual(run.returncode, 23)
 
     def test_seed_errors_hide_guest_connection_details(self):
         replica = node("c")
