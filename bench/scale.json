@@ -5,38 +5,38 @@
     "burst": {
       "busy_then_recovered": 0,
       "first_pass": 1000,
-      "first_wave_ms": 27.121,
-      "probe_ms": 0.533,
-      "release_ms": 7.464
+      "first_wave_ms": 20.257,
+      "probe_ms": 0.404,
+      "release_ms": 5.765
     },
     "headers": 1000,
     "logical_cpus": 14,
     "publish": {
       "latency_ms": {
-        "max": 115.234,
-        "p50": 5.611,
-        "p95": 12.474,
-        "p99": 22.123
+        "max": 1413.64,
+        "p50": 189.605,
+        "p95": 357.054,
+        "p99": 692.171
       },
       "requests": 10000,
-      "seconds": 2.086639
+      "seconds": 65.610782
     },
     "requests": 50000,
-    "requests_per_second": 7263.9,
+    "requests_per_second": 720.8,
     "rounds": 2,
-    "rss_after_workload_kib": 7920,
-    "seconds": 6.883396,
+    "rss_after_workload_kib": 7840,
+    "seconds": 69.365301,
     "system": "Darwin",
     "tenants": 10000,
     "verify": {
       "latency_ms": {
-        "max": 44.651,
-        "p50": 3.357,
-        "p95": 6.303,
-        "p99": 12.699
+        "max": 41.099,
+        "p50": 2.704,
+        "p95": 4.707,
+        "p99": 6.129
       },
       "requests": 40000,
-      "seconds": 4.796757
+      "seconds": 3.754519
     },
     "workers": 32
   },
@@ -46,38 +46,38 @@
     "burst": {
       "busy_then_recovered": 0,
       "first_pass": 1000,
-      "first_wave_ms": 34.867,
-      "probe_ms": 0.311,
-      "release_ms": 4.939
+      "first_wave_ms": 32.471,
+      "probe_ms": 0.248,
+      "release_ms": 5.182
     },
     "headers": 1000,
     "logical_cpus": 14,
     "publish": {
       "latency_ms": {
-        "max": 1237.424,
-        "p50": 157.834,
-        "p95": 250.948,
-        "p99": 732.987
+        "max": 1521.562,
+        "p50": 168.638,
+        "p95": 476.939,
+        "p99": 748.034
       },
       "requests": 10000,
-      "seconds": 54.184052
+      "seconds": 62.625815
     },
     "requests": 50000,
-    "requests_per_second": 854.1,
+    "requests_per_second": 743.4,
     "rounds": 2,
-    "rss_after_workload_kib": 18288,
-    "seconds": 58.539771,
+    "rss_after_workload_kib": 18224,
+    "seconds": 67.255385,
     "system": "Darwin",
     "tenants": 10000,
     "verify": {
       "latency_ms": {
-        "max": 39.861,
-        "p50": 3.184,
-        "p95": 5.356,
-        "p99": 6.713
+        "max": 35.564,
+        "p50": 3.337,
+        "p95": 5.956,
+        "p99": 8.148
       },
       "requests": 40000,
-      "seconds": 4.355719
+      "seconds": 4.62957
     },
     "workers": 32
   },
@@ -87,38 +87,38 @@
     "burst": {
       "busy_then_recovered": 0,
       "first_pass": 1000,
-      "first_wave_ms": 25.274,
-      "probe_ms": 0.647,
-      "release_ms": 5.17
+      "first_wave_ms": 22.472,
+      "probe_ms": 0.626,
+      "release_ms": 5.9
     },
     "headers": 1000,
     "logical_cpus": 14,
     "publish": {
       "latency_ms": {
-        "max": 35.631,
-        "p50": 5.411,
-        "p95": 10.659,
-        "p99": 15.999
+        "max": 452.79,
+        "p50": 185.754,
+        "p95": 269.728,
+        "p99": 316.338
       },
       "requests": 10000,
-      "seconds": 1.916318
+      "seconds": 59.093213
     },
     "requests": 50000,
-    "requests_per_second": 8281.7,
+    "requests_per_second": 794.9,
     "rounds": 2,
-    "rss_after_workload_kib": 9216,
-    "seconds": 6.037442,
+    "rss_after_workload_kib": 6208,
+    "seconds": 62.901135,
     "system": "Darwin",
     "tenants": 10000,
     "verify": {
       "latency_ms": {
-        "max": 55.164,
-        "p50": 2.978,
-        "p95": 5.033,
-        "p99": 6.282
+        "max": 38.785,
+        "p50": 2.756,
+        "p95": 4.772,
+        "p99": 6.305
       },
       "requests": 40000,
-      "seconds": 4.121124
+      "seconds": 3.807922
     },
     "workers": 32
   }

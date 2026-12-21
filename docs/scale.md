@@ -23,12 +23,14 @@ Throughput covers both phases and includes client scheduling and checks.
 
 | Server | Publish p99 | Read and miss p99 | Requests/s | Elapsed |
 | --- | ---: | ---: | ---: | ---: |
-| C | 22.12 ms | 12.70 ms | 7,264 | 6.88 s |
-| Go | 732.99 ms | 6.71 ms | 854 | 58.54 s |
-| Rust | 16.00 ms | 6.28 ms | 8,282 | 6.04 s |
+| C | 692.17 ms | 6.13 ms | 721 | 69.37 s |
+| Go | 748.03 ms | 8.15 ms | 743 | 67.26 s |
+| Rust | 316.34 ms | 6.30 ms | 795 | 62.90 s |
 
-The [disk sync control](sync.md) investigates the gap on writes. Treat
-these results as observations of the complete builds on this filesystem.
+All three servers requested device flushes on this Mac. The separate
+[sync experiment](sync.md) measures the cost of that choice in two
+builds of the Go server. A single run per server cannot establish a
+performance ranking.
 
 ## A burst of readers
 
@@ -42,9 +44,9 @@ outside the throughput figures above.
 
 | Server | Independent read | Send all line endings | Collect all first replies |
 | --- | ---: | ---: | ---: |
-| C | 0.53 ms | 7.46 ms | 27.12 ms |
-| Go | 0.31 ms | 4.94 ms | 34.87 ms |
-| Rust | 0.65 ms | 5.17 ms | 25.27 ms |
+| C | 0.40 ms | 5.76 ms | 20.26 ms |
+| Go | 0.25 ms | 5.18 ms | 32.47 ms |
+| Rust | 0.63 ms | 5.90 ms | 22.47 ms |
 
 Both burst intervals start when the driver begins releasing the readers.
 The server can complete early reads while later ones are still arriving.
