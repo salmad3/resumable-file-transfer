@@ -65,7 +65,7 @@ race: | build
 rust: build/rust-server
 build/rust-server: $(wildcard rust/src/*.rs) rust/Cargo.toml rust/Cargo.lock Makefile | build
 	cd rust && cargo build --release --locked --target-dir target
-	cp rust/target/release/server $@
+	cp rust/target/release/server $@.tmp && mv -f $@.tmp $@
 
 test-rust: rust
 	cd rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
@@ -114,7 +114,7 @@ build/go-server-ha: $(wildcard go/*.go) go/go.mod go/go.sum Makefile | build
 rust-ha: build/rust-server-ha
 build/rust-server-ha: $(wildcard rust/src/*.rs) rust/Cargo.toml rust/Cargo.lock Makefile | build
 	cd rust && cargo build --release --locked --features postgres --target-dir ../build/ha-target
-	cp build/ha-target/release/server $@
+	cp build/ha-target/release/server $@.tmp && mv -f $@.tmp $@
 
 HA_ARGS ?= --seconds 5 --rate 30
 verify-ha: ha
