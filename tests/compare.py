@@ -2,12 +2,14 @@
 
 import hashlib
 import random
+import secrets
 import subprocess
+from collections import Counter
 from contextlib import ExitStack
 from itertools import permutations
 from pathlib import Path
 
-from support import NEIGHBOR, OTHER, TOKEN, Server
+from support import NEIGHBOR, Server
 
 BUILD = Path(__file__).resolve().parents[1] / "build"
 BINARIES = [BUILD / f"{lang}-server" for lang in ("c", "go", "rust")]
@@ -72,48 +74,105 @@ def expected(store, command, body):
     return b"ERR MISSING\n"
 
 
+def random_request(rng, cases):
+    data = rng.choice(cases)
+    key = hashlib.sha256(data).hexdigest()
+    start = rng.choice([0, len(data) // 2, len(data)])
+    op = rng.randrange(8)
+    if op < 3:
+        end = rng.choice([len(data) // 2, len(data)])
+        body = data[start:end]
+        if op == 0:
+            body = bytes(x ^ 1 for x in body)
+        return f"PUT {key} {len(data)} {start} {len(body)}", body
+    if op == 3:
+        return f"ABORT {key}", b""
+    if op == 4:
+        return f"STAT {key}", b""
+    if op < 7:
+        return f"GET {key} {start} {rng.choice([1, 257, MIB])}", b""
+    invalid = rng.choice(["01", "-0", "+0", "0.0", "18446744073709551616"])
+    return f"GET {key} {invalid} 1", b""
+
+
 def compare_stream():
-    models = {False: ({}, {}), True: ({}, {})}
     rng = random.Random(8532)
     cases = [rng.randbytes(size) for size in (0, 1, 255, 256, 257, 4097, 16397)]
+    # Published objects occupy slots permanently. Rotate tenants so the
+    # workload can keep making progress even when earlier tenants are full.
+    groups = [tuple(secrets.token_hex(32) for _ in range(3)) for _ in range(15)]
+    accounts = []
+    models = {}
+    for i, (alice, bob, neighbor) in enumerate(groups):
+        models[alice] = models[bob] = ({}, {})
+        models[neighbor] = ({}, {})
+        accounts.extend(
+            [
+                (alice, f"alpha-{i}", "alice"),
+                (bob, f"alpha-{i}", "bob"),
+                (neighbor, f"beta-{i}", "alice"),
+            ]
+        )
+
+    count = 0
+    resumed_after_restart = 0
+    seen = Counter()
     with ExitStack() as stack:
-        servers = [stack.enter_context(Server(limit=4, binary=exe)) for exe in BINARIES]
-        for i in range(1500):
-            data = rng.choice(cases)
-            key = hashlib.sha256(data).hexdigest()
-            owner = rng.choice([TOKEN, OTHER, NEIGHBOR])
-            start = rng.choice([0, len(data) // 2, len(data)])
-            body = b""
-            op = rng.randrange(8)
-            if op < 3:
-                end = rng.choice([len(data) // 2, len(data)])
-                body = data[start:end]
-                if op == 0:
-                    body = bytes(x ^ 1 for x in body)
-                command = f"PUT {key} {len(data)} {start} {len(body)}"
-            elif op == 3:
-                command = f"ABORT {key}"
-            elif op == 4:
-                command = f"STAT {key}"
-            elif op < 7:
-                command = f"GET {key} {start} {rng.choice([1, 257, MIB])}"
-            else:
-                invalid = rng.choice(["01", "-0", "+0", "0.0", "18446744073709551616"])
-                command = f"GET {key} {invalid} 1"
+        servers = [
+            stack.enter_context(Server(limit=4, accounts=accounts, binary=exe))
+            for exe in BINARIES
+        ]
+
+        def compare(owner, command, body=b""):
+            nonlocal count
+            count += 1
+            prediction = expected(models[owner], command, body)
             replies = [server.request(command, body, owner) for server in servers]
-            prediction = expected(models[owner == NEIGHBOR], command, body)
             check(
                 all(reply == prediction for reply in replies),
-                f"trial {i}, model mismatch for {command}",
+                f"trial {count}, model mismatch for {command}",
             )
-            if op == 7:
-                check(replies[0] == b"ERR BAD\n", "numeric grammar drift")
-            if i in (499, 999):
+            outcome = b" ".join(prediction.split(b"\n", 1)[0].split()[:2])
+            seen[outcome] += 1
+            return prediction
+
+        for group, owners in enumerate(groups, 1):
+            alice, bob, _ = owners
+            # Keep a distinct upload in flight while other keys compete for slots.
+            payload = rng.randbytes(13)
+            key = hashlib.sha256(payload).hexdigest()
+            part = compare(alice, f"PUT {key} 13 0 7", payload[:7])
+            check(part == b"OK PART 7\n", "failed to stage prefix")
+            for _ in range(96):
+                compare(rng.choice(owners), *random_request(rng, cases))
+            restart = group in (5, 10)
+            if restart:
                 for server in servers:
                     server.restart()
-        print(
-            "1,500 responses matched the byte model across C, Go and Rust, including two restarts"
-        )
+            check(compare(bob, f"STAT {key}") == part, "lost staged prefix")
+            check(
+                compare(bob, f"PUT {key} 13 7 6", payload[7:]) == b"OK DONE 13\n",
+                "failed to resume",
+            )
+            check(
+                compare(alice, f"GET {key} 0 13") == b"OK DATA 13 13\n" + payload,
+                "bad readback",
+            )
+            if restart:
+                resumed_after_restart += 1
+
+    check(count == 1500, "comparison length changed")
+    check(resumed_after_restart == 2, "partial restart coverage changed")
+    check(seen[b"OK DONE"] > len(groups), "no random uploads completed")
+    check(b"ERR FULL" in seen, "quota rejection missing")
+    check(b"ERR DIGEST" in seen, "digest rejection missing")
+    check(b"ERR EXISTS" in seen, "published object conflict missing")
+    check(b"ERR OFFSET" in seen, "stale offset rejection missing")
+    print(
+        f"{count:,} responses matched the byte model across C, Go and Rust, including two restarts"
+    )
+
+    print(", ".join(f"{k.decode()} {v}" for k, v in sorted(seen.items())))
 
 
 def switch_writers():
