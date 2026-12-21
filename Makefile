@@ -137,11 +137,17 @@ instrument-ha: | build
 	$(PYTHON) -B tests/postgres_contract.py build/c-ha-sanitize build/go-ha-race
 
 .PHONY: verify-recovery
-verify-recovery: ha verify-ingress verify-site
+verify-recovery: ha verify-ingress verify-site verify-ingress-load
 	$(PYTHON) -B -m unittest discover -s cluster -v
 	$(PYTHON) -B bench/fleet_tests.py
 	$(PYTHON) -B cluster/restore.py
 	$(PYTHON) -B bench/fleet.py local --tenants 50 --seconds 10 --rate 5
+
+.PHONY: verify-ingress-load
+verify-ingress-load: ha
+	@set -eu; tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+		$(PYTHON) -B cluster/ingress_load.py --evidence "$$tmp/run" \
+		--seconds 20 --tenants 100 --rate 10
 
 .PHONY: verify-ingress verify-site
 verify-ingress: ha
