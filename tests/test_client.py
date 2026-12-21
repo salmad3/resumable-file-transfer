@@ -1,5 +1,6 @@
 """Exercise the public CLI, token handling and one-shot wire client."""
 
+import errno
 import hashlib
 import io
 import json
@@ -46,6 +47,41 @@ def responder(reply: bytes, tls: ssl.SSLContext | None = None):
         request = pool.submit(respond)
         yield listener.getsockname()[1], request
         request.result(timeout=5)
+
+
+def tls_identity(root: Path, name: str = "local-test"):
+    key, cert = root / "key.pem", root / "cert.pem"
+    config = root / "cert.cnf"
+    config.write_text(
+        "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n"
+        f"[dn]\nCN={name}\n[ext]\nsubjectAltName=IP:127.0.0.1\n"
+    )
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-config",
+            str(config),
+            "-keyout",
+            str(key),
+            "-out",
+            str(cert),
+            "-days",
+            "1",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=10,
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(cert, key)
+    return tls, cert
 
 
 class ClientTests(unittest.TestCase):
@@ -102,37 +138,7 @@ class ClientTests(unittest.TestCase):
         shutil.which("openssl"), "openssl CLI generates a temporary certificate"
     )
     def test_tls_checks_trust_before_sending_credentials(self):
-        key, cert = self.root / "key.pem", self.root / "cert.pem"
-        config = self.root / "cert.cnf"
-        config.write_text(
-            "[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n"
-            "[dn]\nCN=local-test\n[ext]\nsubjectAltName=IP:127.0.0.1\n"
-        )
-        subprocess.run(
-            [
-                "openssl",
-                "req",
-                "-x509",
-                "-newkey",
-                "ec",
-                "-pkeyopt",
-                "ec_paramgen_curve:prime256v1",
-                "-nodes",
-                "-config",
-                str(config),
-                "-keyout",
-                str(key),
-                "-out",
-                str(cert),
-                "-days",
-                "1",
-            ],
-            check=True,
-            capture_output=True,
-            timeout=10,
-        )
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.load_cert_chain(cert, key)
+        tls, cert = tls_identity(self.root)
         with responder(b"ERR MISSING\n", tls) as (port, request):
             with self.assertRaises(ssl.SSLCertVerificationError):
                 Client(port=port, token_file=self.token, tls=True).stat("a" * 64)
@@ -143,8 +149,12 @@ class ClientTests(unittest.TestCase):
             )
             # Route to loopback without DNS while retaining the requested TLS name.
             with (
-                socket.create_connection(("127.0.0.1", port), timeout=5) as raw,
-                patch("client.transport.socket.create_connection", return_value=raw),
+                patch(
+                    "client.dial.socket.getaddrinfo",
+                    return_value=[
+                        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("127.0.0.1", 0))
+                    ],
+                ),
                 self.assertRaises(ssl.SSLCertVerificationError),
             ):
                 client.stat("a" * 64)
@@ -372,6 +382,7 @@ class ClientTests(unittest.TestCase):
             ssl.SSLEOFError(),
             ssl.SSLZeroReturnError(),
             ConnectionAbortedError(),
+            OSError(errno.ENETRESET, "network reset"),
         ):
             with (
                 self.subTest(error=type(failure).__name__),
@@ -386,15 +397,19 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(sock.send.call_count, 1)
                 self.assertIn("other writers", diagnostic.getvalue())
                 self.assertNotIn(TOKEN, diagnostic.getvalue())
-        with (
-            patch.object(sys, "argv", argv),
-            patch.object(
-                Client, "_connect", side_effect=ssl.SSLCertVerificationError()
-            ),
-            redirect_stderr(io.StringIO()) as diagnostic,
-        ):
-            self.assertEqual(main(), 1)
-            self.assertNotIn("other writers", diagnostic.getvalue())
+        for failure in (ssl.SSLCertVerificationError(), TimeoutError(), ssl.SSLError()):
+            with (
+                self.subTest(before_send=type(failure).__name__),
+                patch.object(sys, "argv", argv),
+                patch.object(Client, "_connect", side_effect=failure),
+                redirect_stderr(io.StringIO()) as diagnostic,
+            ):
+                self.assertEqual(main(), 1)
+                self.assertNotIn("other writers", diagnostic.getvalue())
+        bad_ca = self.root / "invalid.pem"
+        bad_ca.write_text("invalid certificate")
+        error = self.cli(1, "--ca", str(bad_ca), *command, success=False)
+        self.assertNotIn("other writers", error)
 
     def test_ambiguous_abort_warns_against_replay(self):
         for reply in [b"", b"ERR IO\n"]:
@@ -518,7 +533,8 @@ class ClientTests(unittest.TestCase):
                 client._request(f"PUT {'a' * 64} 1 0 1", b"x")
             sock.send.side_effect = [1, 1]
             with (
-                patch("client.transport.monotonic", side_effect=[0.0, 0.1, 10.1]),
+                patch("client.transport.monotonic", return_value=0),
+                patch("client.dial.monotonic", side_effect=[0.1, 10.1]),
                 self.assertRaises(TimeoutError),
             ):
                 client.stat("a" * 64)

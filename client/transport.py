@@ -7,11 +7,24 @@ import socket
 import ssl
 import stat
 from pathlib import Path
+from threading import TIMEOUT_MAX
 from time import monotonic
+
+from .dial import dial, remaining
 
 
 class ProtocolError(Exception):
     """The reply did not match the request."""
+
+
+class WriteReplyError(ProtocolError):
+    """The server may have committed a write despite its invalid reply."""
+
+    outcome_unknown = True
+
+
+class IncompleteReply(ProtocolError):
+    """The transport closed while the client was waiting for bytes."""
 
 
 class ServerError(Exception):
@@ -43,6 +56,19 @@ def read_token(path: Path) -> str:
 def connection_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, required=True)
+    parser.add_argument(
+        "--fallback",
+        nargs=2,
+        metavar=("HOST", "PORT"),
+        help="second TLS endpoint for the same service",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="total time per wire command across both endpoints (default 10)",
+    )
     parser.add_argument("--token-file", type=Path, required=True)
     parser.add_argument(
         "--tls", action="store_true", help="verify the remote server using TLS"
@@ -63,6 +89,13 @@ def trust_context(ca: Path | None) -> ssl.SSLContext:
     return context
 
 
+def check_address(host: str, port: int) -> None:
+    if type(port) is not int or not 1 <= port <= 65535:
+        raise ValueError("expected a port between 1 and 65535")
+    if not isinstance(host, str) or not host or "\x00" in host or host.strip() != host:
+        raise ValueError("invalid host")
+
+
 class Transport:
     def __init__(
         self,
@@ -72,59 +105,92 @@ class Transport:
         host: str = "127.0.0.1",
         tls: bool = False,
         ca: Path | None = None,
+        fallback: tuple[str, int] | None = None,
+        timeout: float = 10.0,
     ):
-        if not isinstance(port, int) or not 1 <= port <= 65535:
-            raise ValueError("expected a port between 1 and 65535")
-        if not host or "\x00" in host:
-            raise ValueError("invalid host")
+        check_address(host, port)
+        if type(timeout) not in {int, float} or not 0 < timeout <= TIMEOUT_MAX:
+            raise ValueError("expected a finite, positive timeout in seconds")
+        self._timeout = timeout
         self._tls = trust_context(ca) if tls or ca is not None else None
         if self._tls is None and host not in {"127.0.0.1", "::1"}:
             raise ValueError("use --tls or --ca to connect outside loopback")
-        self._address = (host, port)
+        self._addresses = ((host, port),)
+        if fallback is not None:
+            if self._tls is None:
+                raise ValueError("use --tls or --ca with a fallback endpoint")
+            if not isinstance(fallback, tuple) or len(fallback) != 2:
+                raise ValueError("expected a fallback (host, port) pair")
+            check_address(*fallback)
+            if fallback == (host, port):
+                raise ValueError("choose a distinct fallback endpoint")
+            self._addresses += (fallback,)
         self._token = read_token(token_file)
 
-    def _connect(self) -> socket.socket:
-        raw = socket.create_connection(self._address, timeout=10)
-        if self._tls is None:
-            return raw
-        try:
-            return self._tls.wrap_socket(raw, server_hostname=self._address[0])
-        except BaseException:
-            raw.close()
-            raise
+    def _connect(self, address: tuple[str, int], deadline: float) -> socket.socket:
+        return dial(address, deadline, self._tls)
 
     def _request(self, command: str, payload: bytes = b"") -> tuple[str, bytes]:
         if not re.fullmatch(r"[ -~]{1,447}", command):
             raise ValueError("invalid command")
-        with self._connect() as sock:
-            deadline = monotonic() + 10
-            send(sock, deadline, f"{self._token} {command}\n".encode("ascii") + payload)
-            header, body = read_header(sock, deadline)
-            if command.startswith("GET "):
-                data = re.fullmatch(
-                    r"OK DATA (0|[1-9][0-9]{0,7}) (0|[1-9][0-9]{0,6})", header
-                )
-                if not data or int(data[2]) > 1 << 20:
-                    raise ProtocolError("invalid data header")
-                length = int(data[2])
-                while len(body) < length:
-                    body.extend(receive(sock, deadline, length - len(body)))
-                if len(body) != length:
-                    raise ProtocolError("unexpected data length")
-            return header, bytes(body)
+        packet = f"{self._token} {command}\n".encode("ascii") + payload
+        read_only = command.startswith(("GET ", "STAT "))
+        addresses = self._addresses
+        start = monotonic()
+        end = start + self._timeout
+        for index, address in enumerate(addresses):
+            last = index == len(addresses) - 1
+            deadline = end if last else start + self._timeout / 2
+            started = False
+            try:
+                with self._connect(address, deadline) as sock:
+                    # A write could commit even if send fails. Give it the
+                    # remaining time for its reply and never send it twice.
+                    if not read_only:
+                        deadline = end
+                    sock.settimeout(remaining(deadline))
+                    started = True
+                    send(sock, deadline, packet)
+                    return read_reply(sock, deadline, command)
+            except (OSError, ProtocolError, ServerError) as exc:
+                # Preserve the original error type and distinguish a lost
+                # receipt from e.g. a timeout before the TLS handshake.
+                if (
+                    started
+                    and not read_only
+                    and (not isinstance(exc, ServerError) or exc.code == "IO")
+                ):
+                    exc.outcome_unknown = True
+                if isinstance(exc, ssl.SSLCertVerificationError) or not isinstance(
+                    exc, (OSError, IncompleteReply)
+                ):
+                    raise
+                if not last:
+                    # Prefer the other route on the next command, even if
+                    # this command has an uncertain outcome.
+                    self._addresses = addresses[::-1]
+                if last or (started and not read_only):
+                    raise
+        raise AssertionError("empty endpoint list")
 
 
-def remaining(deadline: float) -> float:
-    left = deadline - monotonic()
-    if left <= 0:
-        raise TimeoutError("request timed out")
-    return left
+def read_reply(sock: socket.socket, deadline: float, command: str) -> tuple[str, bytes]:
+    header, body = read_header(sock, deadline)
+    if command.startswith("GET "):
+        data = re.fullmatch(r"OK DATA (0|[1-9][0-9]{0,7}) (0|[1-9][0-9]{0,6})", header)
+        if not data or int(data[2]) > 1 << 20:
+            raise ProtocolError("invalid data header")
+        length = int(data[2])
+        while len(body) < length:
+            body.extend(receive(sock, deadline, length - len(body)))
+        if len(body) != length:
+            raise ProtocolError("unexpected data length")
+    return header, bytes(body)
 
 
 def send(sock: socket.socket, deadline: float, packet: bytes) -> None:
     pending = memoryview(packet)
     while pending:
-        sock.settimeout(remaining(deadline))
         try:
             count = sock.send(pending)
         except (
@@ -143,6 +209,8 @@ def send(sock: socket.socket, deadline: float, packet: bytes) -> None:
         if not count:
             raise BrokenPipeError("connection closed while sending")
         pending = pending[count:]
+        if pending:
+            sock.settimeout(remaining(deadline))
 
 
 def read_header(sock: socket.socket, deadline: float) -> tuple[str, bytearray]:
@@ -165,5 +233,5 @@ def receive(sock: socket.socket, deadline: float, size: int) -> bytes:
     sock.settimeout(remaining(deadline))
     block = sock.recv(size)
     if not block:
-        raise ProtocolError("connection closed before the reply was complete")
+        raise IncompleteReply("connection closed before the reply was complete")
     return block

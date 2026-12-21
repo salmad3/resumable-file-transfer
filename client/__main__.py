@@ -2,7 +2,6 @@
 
 import argparse
 import json
-import ssl
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -47,6 +46,10 @@ def main() -> int:
             token_file=args.token_file,
             tls=args.tls,
             ca=args.ca,
+            fallback=(args.fallback[0], int(args.fallback[1]))
+            if args.fallback
+            else None,
+            timeout=args.timeout,
         )
         if args.command == "put":
             result = asdict(client.put(args.source, chunk=args.chunk))
@@ -60,25 +63,7 @@ def main() -> int:
         print(json.dumps(result))
     except (ServerError, ProtocolError, OSError, ValueError) as exc:
         print(f"{args.command}: {exc}", file=sys.stderr)
-        # A TLS close or a reset can arrive after the server commits. A
-        # failed certificate check happens before the client sends a request.
-        uncertain = (
-            isinstance(
-                exc,
-                (
-                    TimeoutError,
-                    ConnectionResetError,
-                    ConnectionAbortedError,
-                    BrokenPipeError,
-                    ProtocolError,
-                ),
-            )
-            or (
-                isinstance(exc, ssl.SSLError)
-                and not isinstance(exc, ssl.SSLCertVerificationError)
-            )
-            or (isinstance(exc, ServerError) and exc.code == "IO")
-        )
+        uncertain = getattr(exc, "outcome_unknown", False)
         if isinstance(exc, IntegrityError):
             advice = (
                 "Keep the source and check the stored copy before retrying."

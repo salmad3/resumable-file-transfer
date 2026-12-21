@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from .transport import ProtocolError, ServerError, Transport
+from .transport import ProtocolError, ServerError, Transport, WriteReplyError
 
 CHUNK = 1 << 20
 MAX_SIZE = 64 * CHUNK
@@ -61,10 +61,12 @@ def check_digest(digest: str) -> None:
         raise ValueError("expected a SHA-256 digest of 64 lowercase hex digits")
 
 
-def parse_status(digest: str, header: str) -> Status:
+def parse_status(
+    digest: str, header: str, *, error: type[ProtocolError] = ProtocolError
+) -> Status:
     match = re.fullmatch(r"OK (DONE|PART) (0|[1-9][0-9]{0,7})", header)
     if not match or int(match[2]) > MAX_SIZE:
-        raise ProtocolError("invalid status")
+        raise error("invalid status")
     return Status(digest, int(match[2]), match[1].lower())
 
 
@@ -82,7 +84,7 @@ class Client(Transport):
         check_digest(digest)
         header, _ = self._request(f"ABORT {digest}")
         if header != "OK":
-            raise ProtocolError("invalid abort reply")
+            raise WriteReplyError("invalid abort reply")
 
     def put(self, source: Path, *, chunk: int = CHUNK) -> Status:
         """Hash one snapshot, then resume from the server's reported offset."""
@@ -138,11 +140,11 @@ class Client(Transport):
                     check_source(source, stream, info, status)
                     return status
                 offset += length
-                status = parse_status(digest, header)
+                status = parse_status(digest, header, error=WriteReplyError)
                 if status.size != offset or (status.state == "done") != (
                     offset == total
                 ):
-                    raise ProtocolError("unexpected upload offset or state")
+                    raise WriteReplyError("unexpected upload offset or state")
                 if offset == total:
                     check_source(source, stream, info, status)
                     return status

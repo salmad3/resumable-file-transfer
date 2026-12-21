@@ -5,6 +5,10 @@ hashes the source, asks the server how many bytes it has and starts
 sending at that offset. If the server committed the last chunk before
 the reply was lost, the client returns the existing object's status.
 
+For two TLS endpoints, configure a [fallback route](client-failover.md).
+The client can repeat a read through the other route. Once it begins
+sending a mutation, the caller must resolve any uncertainty.
+
 Use Python 3.10 or newer at the repository root. Replace `7000` with the
 port in the server's `READY` line. The token file holds the original
 64 lowercase hex digits, with an optional final newline. It must be a
@@ -60,7 +64,7 @@ writer still needs it. Then use `store abort "$digest"` and restart with
 `put`. An abort discards the partial object for the whole tenant. It
 cannot remove a completed object.
 
-The client never retries a mutation automatically. A lost reply or
+The client never resends a submitted mutation. A lost reply or
 `ERR IO` can leave the outcome uncertain. Check `stat` before deciding
 what to send next. Repeating an abort can delete a new partial upload
 under the same digest.
