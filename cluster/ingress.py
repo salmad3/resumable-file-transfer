@@ -22,22 +22,28 @@ from edge import proxy
 from client import Client, ProtocolError, ServerError
 
 
-def boot(lab, name, resources, source=None):
+def boot(lab, name, resources, source=None, *, fleet_dir=None, unix=False):
     base = lab.base / name
     base.mkdir()
     # Both sets of database clients share a login capped at 96 sessions.
     local = SimpleNamespace(base=base, env=dict(lab.env, DB_SESSIONS="8"))
     runtime = resources.enter_context(ExitStack())
     app = Stack(local, runtime)
-    if source is not None:
+    if fleet_dir is not None:
+        app.manifest = fleet_dir / "manifest"
+        app.probe = fleet_dir / "probe.key"
+        app.accounts = fleet_dir / "accounts"
+    elif source is not None:
         app.manifest.write_bytes(source.app.manifest.read_bytes())
         app.probe.write_bytes(source.app.probe.read_bytes())
         app.writers = source.app.writers.copy()
         app.accounts.write_bytes(source.app.accounts.read_bytes())
     for lang in LANGUAGES:
         app.start_node(lang)
-    app.start_routing()
-    port = runtime.enter_context(proxy(base, app.front))
+    app.start_routing(local_stream=unix)
+    port = runtime.enter_context(
+        proxy(base, app.stream if unix else app.front, unix=unix)
+    )
     return SimpleNamespace(
         port=port, app=app, cert=base / "server.crt", runtime=runtime
     )

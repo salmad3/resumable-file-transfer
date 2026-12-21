@@ -25,21 +25,19 @@ def inventory(writer, workload, roster):
     return {"publications": expected[0], "tenants": expected[1]}
 
 
-def after_restore(replica, workload):
-    # Reassemble in page order on the fresh standby. Return only metadata.
-    rows = replica.run(
-        "psql -XAtqw -v ON_ERROR_STOP=1",
-        """SET statement_timeout='120s';
+DIGESTS = """SET statement_timeout='120s';
         SET enable_hashagg=off;
         SELECT o.tenant,o.digest,o.bytes,o.published,
           encode(sha256(string_agg(p.data,''::bytea ORDER BY p.seq)),'hex'),
           min(p.seq)=0 AND max(p.seq)+1=count(*)
+          AND bool_and(octet_length(p.data)=least(65536,o.bytes-65536*p.seq))
         FROM transfer.object o LEFT JOIN transfer.page p USING (tenant,digest)
         WHERE o.tenant LIKE 'fleet%'
         GROUP BY o.tenant,o.digest,o.bytes,o.published;
-        """,
-        timeout=130,
-    ).splitlines()
+        """
+
+
+def verify_digests(rows, workload):
     expected = set()
     tenants = workload["tenants"]
     for i in range(workload["scheduled"]):
@@ -48,6 +46,14 @@ def after_restore(replica, workload):
         digest = sha256(shake_256(seed).digest(n)).hexdigest()
         expected.add(f"fleet{i % tenants}|{digest}|{n}|t|{digest}|t")
     assert len(rows) == len(expected) == workload["scheduled"] and set(rows) == expected
+
+
+def after_restore(replica, workload):
+    # Reassemble in page order on the fresh standby. Return only metadata.
+    rows = replica.run(
+        "psql -XAtqw -v ON_ERROR_STOP=1", DIGESTS, timeout=130
+    ).splitlines()
+    verify_digests(rows, workload)
     return {
         "restored_digests": len(rows),
         "restored_bytes": sum(int(row.split("|")[2]) for row in rows),
