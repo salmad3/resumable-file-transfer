@@ -376,18 +376,22 @@ func (s *service) operate(r *request, t *transfer) string {
 	return reply
 }
 
-func (s *service) handle(r *request) {
+func readTransfer(r *request) (transfer, bool) {
 	t, ok := parseTransfer(r.args)
+	if ok && t.op == "PUT" {
+		t.data = make([]byte, t.size)
+		if t.size > 0 {
+			ok = r.readExact(t.data)
+		}
+	}
+	return t, ok
+}
+
+func (s *service) handle(r *request) {
+	t, ok := readTransfer(r)
 	if !ok {
 		r.reply("ERR BAD")
 		return
-	}
-	if t.op == "PUT" {
-		t.data = make([]byte, t.size)
-		if t.size > 0 && !r.readExact(t.data) {
-			r.reply("ERR BAD")
-			return
-		}
 	}
 	line := s.operate(r, &t)
 	if line != "" && r.reply(line) && t.op == "GET" && line != storageError && len(t.data) > 0 {

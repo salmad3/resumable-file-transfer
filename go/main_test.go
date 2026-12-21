@@ -80,3 +80,15 @@ func TestAdmissionCountsQueuedWork(t *testing.T) {
 		t.Fatal("rejected work consumed a permit")
 	}
 }
+
+func TestDatabaseMarkerCannotFallBack(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PGHOST", "")
+	if err := os.Mkdir("@postgres", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if backend, err := openBackend("@postgres", 1, 4); err == nil {
+		backend.close()
+		t.Fatal("opened local storage for the cluster marker")
+	}
+}

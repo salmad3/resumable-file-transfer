@@ -102,3 +102,8 @@ disk-faults:
 
 sync-study:
 	$(PYTHON) -B bench/sync.py
+
+.PHONY: go-ha
+go-ha: build/go-server-ha
+build/go-server-ha: $(wildcard go/*.go) go/go.mod go/go.sum Makefile | build
+	cd go && go build -mod=readonly -tags postgres -trimpath -o ../$@ .

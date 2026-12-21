@@ -86,6 +86,11 @@ func hexValid[T ~string | ~[]byte](s T, length int) bool {
 	return true
 }
 
+type backend interface {
+	handle(*request)
+	close()
+}
+
 type dispatcher struct {
 	accounts map[[32]byte]identity
 	headers  chan struct{}
@@ -168,7 +173,7 @@ func reject(c net.Conn, reason string) {
 	finish(c)
 }
 
-func (d *dispatcher) worker(s *service) {
+func (d *dispatcher) worker(s backend) {
 	for r := range d.jobs {
 		if time.Now().Before(r.deadline) {
 			s.handle(r)
@@ -209,7 +214,7 @@ func classifyAccept(err error) acceptAction {
 	return acceptFatal
 }
 
-func (d *dispatcher) run(ctx context.Context, l net.Listener, s *service) error {
+func (d *dispatcher) run(ctx context.Context, l net.Listener, s backend) error {
 	ctx, stop := context.WithCancel(ctx)
 	closeListener := context.AfterFunc(ctx, func() { l.Close() })
 	var headers, pool sync.WaitGroup
@@ -276,7 +281,7 @@ func start(args []string) error {
 	if err != nil {
 		return errors.New("could not load credential manifest")
 	}
-	svc, err := newService(args[2], tenants, limit)
+	svc, err := openBackend(args[2], tenants, limit)
 	if err != nil {
 		return errors.New("could not initialize service")
 	}
