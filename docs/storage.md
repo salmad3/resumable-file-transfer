@@ -83,6 +83,10 @@ a device flush as well. Switching implementations can therefore change
 what an acknowledgment means on this platform. The [sync experiment](sync.md)
 measures time. Recovery after a power cut remains untested.
 
+All three implementations check sync errors. C and Go also check the
+staging file’s close result. Rust releases the file through its standard
+destructor, which cannot report a delayed close error to the client.
+
 | Interruption | Recovery |
 | --- | --- |
 | While reading a chunk from the socket | A short body leaves the previous file untouched. |
@@ -135,9 +139,11 @@ object or omit the last byte of a range. These trials measure sensitivity
 to the selected faults in the C implementation. The same socket tests
 also run unchanged against the Go and Rust servers.
 
-The [comparison test](../tests/compare.py) keeps its own model of the
-staged and published bytes in two Python dictionaries per tenant.
-It predicts the replies for a seeded sequence of 1,500 operations,
-including two restarts. This catches a shared implementation error
-even when all three servers agree with each other. The model covers
-the generated requests and assumes successful disk operations.
+The [comparison test](../tests/compare.py) checks each server's replies
+against an in-memory model of staged and published bytes. The seeded
+sequence uses a fresh pair of tenants every 100 requests so that full
+tenants cannot prevent later writes. Each round ends with a second writer
+resuming an upload and the first writer reading it back. Twice during the
+1,500 requests, the test restarts each server before the second writer
+checks the offset. The test also requires quota and digest rejections.
+The model assumes successful disk operations.

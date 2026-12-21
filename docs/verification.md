@@ -1,17 +1,16 @@
 # Verification
 
-The C server is the default build. The Go and Rust servers implement the
-same protocol independently. All three run against the Python client and
-the same socket tests. The servers share neither a runtime nor a library
-for the application logic.
+The C, Go and Rust servers implement one protocol independently. Each
+runs against the same Python clients and socket tests. The
+[Ubuntu runs](https://github.com/salmad3/resumable-file-transfer/actions/workflows/verify.yml)
+show which commits passed the [CI checks](../.github/workflows/verify.yml).
 
 ## Build from a fresh checkout
 
-Use a POSIX host with IPv4 loopback. Set a soft descriptor limit of at
-least 256 for the server. Use 4096 or higher for the full burst trial.
-The reference runs used macOS 27.3 on Apple silicon. The
-[CI job](../.github/workflows/verify.yml) targets Ubuntu 24.04 and
-awaits its first run.
+Use macOS or Linux with IPv4 loopback. The server needs a soft descriptor
+limit of at least 256. For the full burst trial, use 4096 or higher.
+The local measurements used macOS 27.3 on Apple silicon. CI runs on
+Ubuntu 24.04.
 
 | Component | Reference setup |
 | --- | --- |
@@ -58,9 +57,9 @@ directory. Cargo keeps its own cache under `rust/target/`.
 With a limit of 256 descriptors, each child server can hold 64 incomplete
 headers. The [admission tests](../tests/test_transport_pressure.py)
 fill that budget, expect `BUSY` on the next connection and finish a
-previously accepted request before checking that the listener recovers. The [transport suite](../tests/test_transport.py)
-also checks a slow sender that sends a byte every quarter second. The
-connection must expire even though new bytes keep arriving.
+previously accepted request before checking that the listener recovers.
+The [transport suite](../tests/test_transport.py) sends a byte every
+quarter second to check that a slow client cannot extend its deadline.
 
 A paused server or an overloaded client can affect timing on a shared
 host. The runs leave service levels and recovery after host failure

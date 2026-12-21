@@ -1,9 +1,8 @@
-# File transfer
+# Resumable file transfer
 
-A file upload can start on the C server, resume in Go and finish with
-a verified download from Rust. All three implementations use the same
-wire format and local disk layout. Only one server can own the store
-at a time.
+If a server stops halfway through an upload, the next server can pick up
+at the stored byte offset. The C, Go and Rust implementations share a
+protocol and disk layout. Only one process can own the store at a time.
 
 [Storage protocol](docs/storage.md) · [Client](docs/client.md) · [Operations](docs/operations.md) · [Load test](docs/scale.md)
 
@@ -19,13 +18,13 @@ uses that last byte to check exactly where an interrupted upload resumes.
 | Restart in another language and send the last byte | The server verifies the complete SHA-256 digest and publishes 257 bytes. |
 | Kill the writer and start the third implementation | A reader in the same tenant gets the original bytes. A different tenant gets `MISSING`. |
 
-All six orders passed. The same test checks that a second writer cannot
-open the store while the first owns it.
+The test runs all six orderings of C, Go and Rust. It also checks that
+a second process cannot open the store while the first owns it.
 
 ## Try a transfer
 
-Use a C17 compiler, Make, pkg-config, OpenSSL 3 development headers and
-Python 3.10 or later. Run these commands from the repository root.
+Use a C17 compiler, Make, pkg-config, OpenSSL 3 headers and CLI,
+and Python 3.10 or later. Run these commands from the repository root.
 The setup command requires a new directory.
 
 ```sh
@@ -38,9 +37,11 @@ In another terminal at the same root, send this README and compare the
 download byte for byte.
 
 ```sh
-python3 -m client --port 9100 --token-file build/lab/keys/north/sender.key put README.md
+python3 -m client --port 9100 --token-file build/lab/keys/north/sender.key \
+    put README.md
 digest=$(openssl dgst -sha256 -r README.md | cut -d ' ' -f 1)
-python3 -m client --port 9100 --token-file build/lab/keys/north/reader.key get "$digest" build/copy.md
+python3 -m client --port 9100 --token-file build/lab/keys/north/reader.key \
+    get "$digest" build/copy.md
 cmp README.md build/copy.md
 ```
 
@@ -49,13 +50,13 @@ client asks for the stored offset before sending more data. Downloads
 verify the digest before creating the destination and refuse to overwrite
 an existing path.
 
-## Where writes spend time
+## Why did Go take longer to publish files?
 
-On this Mac, writing fresh objects took substantially longer in Go.
-Changing only the sync calls in a temporary Go build moved the median
-time for 256 publications from 1.61 seconds to 0.054 seconds. The server
-keeps Go’s native sync behavior. The [paired experiment](docs/sync.md)
-explains what each build asks of the filesystem.
+On macOS, Go’s native sync path requests a device flush. In a
+[paired experiment](docs/sync.md), publishing 256 new 4 KiB objects
+took a median of 1.61 seconds. A temporary Go build using plain `fsync`
+took 0.054 seconds. Read times overlapped. The server keeps Go’s native
+sync behavior.
 
 ## Verify the implementations
 
