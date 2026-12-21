@@ -1,0 +1,452 @@
+"""Exercise actual network cuts and a fenced promotion on disposable guests."""
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from pathlib import Path
+from types import SimpleNamespace
+
+for folder in ("bench", "tests"):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / folder))
+
+import fleet  # noqa: E402
+import population  # noqa: E402
+from edge import proxy  # noqa: E402
+from fence import Refused, watch  # noqa: E402
+from guest_restore import RESTORED  # noqa: E402
+from guest_restore import run as recover  # noqa: E402
+from guests import Fabric, Guest, require_space  # noqa: E402
+from hosts import Hosts, Node  # noqa: E402
+from lab import ENV, wait_for  # noqa: E402
+from scenario import SCHEMA, Scenario  # noqa: E402
+from stack import LANGUAGES, ROOT, Stack, ports, stop  # noqa: E402
+
+
+def progress(message):
+    print(message, file=sys.stderr, flush=True)
+
+
+class Route:
+    """Expose one private writer socket to the local service processes."""
+
+    def __init__(self, base, gateway):
+        self.socket = base / "writer" / ".s.PGSQL.5432"
+        self.socket.parent.mkdir()
+        self.gateway = gateway
+        self.proc = None
+
+    def close(self):
+        if self.proc is not None:
+            stop(self.proc)
+            self.proc = None
+        self.socket.unlink(missing_ok=True)
+
+    def __call__(self, writer):
+        self.close()
+        args = self.gateway.ssh(
+            "-N",
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-L",
+            f"{self.socket}:{writer.ip}:5432",
+        )
+        self.proc = subprocess.Popen(
+            args, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+
+        def listening():
+            if self.proc.poll() is not None:
+                raise RuntimeError("writer tunnel failed")
+            return self.socket.is_socket()
+
+        wait_for(listening, "writer socket")
+
+
+def refused(hosts, plan, base, name):
+    journal = base / (name + ".jsonl")
+    try:
+        watch(hosts, plan, journal, interval=0.4, timeout=6)
+    except Refused as error:
+        if str(error) != "decision deadline expired":
+            raise
+    else:
+        raise AssertionError("promoted on a partial fault")
+    events = [json.loads(line)["event"] for line in journal.read_text().splitlines()]
+    assert events == ["armed", "refused"], events
+
+
+def mutation(app, state, entry):
+    lang, idx = entry
+    return app.request(lang, *state.mutation(idx), token=app.writers[idx % 3])
+
+
+def interrupts(app, state, start):
+    entries = list(zip(LANGUAGES, range(start, start + 3), strict=True))
+    with ThreadPoolExecutor(3) as pool:
+        replies = list(pool.map(lambda entry: mutation(app, state, entry), entries))
+    assert replies == [b"ERR IO\n"] * 3, replies
+    return entries
+
+
+def cut_in_flight(app, state, hosts, lan, *, isolate=False):
+    """Park all three transactions after admission, before their first mutation."""
+    hold = hosts.a.guest.ssh() + [
+        f"sudo -n -u postgres env PGHOST={hosts.a.data} psql -XAtqw -v ON_ERROR_STOP=1 -d postgres"
+    ]
+    with (
+        ThreadPoolExecutor(3) as pool,
+        subprocess.Popen(
+            hold, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True
+        ) as lock,
+    ):
+        try:
+            lock.stdin.write(
+                f"SET idle_in_transaction_session_timeout='10s'; BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('{SCHEMA}/writer'||n,0)) FROM generate_series(0,2) n;\n"
+            )
+            lock.stdin.flush()
+
+            def holders(granted, user):
+                rows = hosts.a.query(f"""
+                    SELECT pid FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+                    WHERE l.locktype='advisory' AND l.granted={granted} AND a.usename='{user}'
+                """)
+                return [int(pid) for pid in rows.splitlines()]
+
+            wait_for(
+                lambda: len(holders("true", "postgres")) == 3,
+                "failed to park tenant locks",
+                4,
+            )
+            start = 12 if isolate else 0
+            entries = list(zip(LANGUAGES, range(start, start + 3), strict=True))
+            pending = [pool.submit(mutation, app, state, entry) for entry in entries]
+            wait_for(
+                lambda: len(set(holders("false", "service"))) == 3,
+                "missing pre-cut writes",
+                2,
+            )
+            pids = set(holders("false", "service"))
+            assert len(pids) == 3
+            ids = ",".join(map(str, sorted(pids)))
+            started = time.monotonic()
+            lan.partition(("a", "b"), ("b", "a"))
+            lock.stdin.write("ROLLBACK;\n")
+            lock.stdin.close()
+            assert lock.wait(timeout=3) == 0
+            wait_for(
+                lambda: (
+                    int(
+                        hosts.a.query(
+                            f"SELECT count(*) FROM pg_stat_activity WHERE pid IN ({ids}) AND usename='service' AND wait_event='SyncRep'"
+                        )
+                    )
+                    == 3
+                ),
+                "no synchronous commit waiters",
+                2,
+            )
+            if isolate:
+                # Local commit has begun. Drop the client path as well so
+                # the request cannot receive a later reply from this writer.
+                lan.partition(
+                    *[
+                        (x, y)
+                        for n in ("b", "c", "client")
+                        for x, y in [("a", n), (n, "a")]
+                    ]
+                )
+            assert [task.result() for task in pending] == [b"ERR IO\n"] * 3
+            return entries, started
+        finally:
+            if lock.poll() is None:
+                lock.kill()
+
+
+def faults(base, app, state, hosts, vms, lan, route):
+    a, b, c, client = vms
+    report = {}
+    receipts = []
+
+    def arm():
+        index = len(receipts) + 9
+        lang = LANGUAGES[index % 3]
+        ack = mutation(app, state, (lang, index))
+        assert ack.startswith(b"OK ")
+        receipts.append((lang, index, ack))
+        return hosts.plan()
+
+    progress("dropping replication frames")
+    plan = arm()
+    partial, _ = cut_in_flight(app, state, hosts, lan)
+    wait_for(lambda: not hosts.replica(b.id).streaming, "replication stayed connected")
+    wait_for(lambda: app.routed([]), "proxy stayed ready without replication")
+    assert hosts.writer_healthy()
+    refused(hosts, plan, base, "replication")
+    assert not a.off() and hosts.writer_healthy()
+    report["replication_cut"] = lan.counters()
+    assert set(report["replication_cut"]) == {"a->b", "b->a"}
+    lan.partition()
+    wait_for(app.all_routed, "replication did not recover", 40)
+    report["uncertain_writes_found_after_heal"] = sum(
+        state.reconcile(lang, app.writers[i], i, None) for lang, i in partial
+    )
+    assert report["uncertain_writes_found_after_heal"] == 3
+    for i, name in enumerate(LANGUAGES):
+        state.during_pause(name, i)
+    progress("dropping replies to one observer")
+    plan = arm()
+    lan.partition(("a", "c"))
+    assert not hosts.writer_healthy()
+    refused(hosts, plan, base, "observer")
+    assert not a.off() and hosts.replica(b.id).streaming
+    state.check("proxy")
+    report["observer_cut"] = lan.counters()
+    assert report["observer_cut"].get("a->c", 0) > 0
+    lan.partition()
+    wait_for(hosts.writer_healthy, "observer path did not heal")
+    plan = arm()
+    progress("isolating the live writer")
+    inflight, started = cut_in_flight(app, state, hosts, lan, isolate=True)
+    assert hosts.a.query("SELECT pg_is_in_recovery()") == "f"
+    wait_for(lambda: app.routed([]), "isolated writer remained routable")
+    uncertain = interrupts(app, state, 3)
+    assert hosts.a.query("SELECT pg_is_in_recovery()") == "f"
+    assert not hosts.writer_healthy()
+    assert not a.off()
+
+    # C is normally only a client of A. Probe both directions explicitly.
+    def disconnected(pair):
+        src, dst = pair
+        result = src.run(
+            f"rc=0; pg_isready -q -h {dst.ip} -p 5432 -t 1 || rc=$?; echo $rc"
+        )
+        assert result == "2"
+
+    links = [(x, y) for n in (b, c, client) for x, y in ((a, n), (n, a))]
+    with ThreadPoolExecutor(6) as pool:
+        list(pool.map(disconnected, links))
+    report["isolation"] = lan.counters()
+    for peer in ("b", "c", "client"):
+        assert report["isolation"].get(f"{peer}->a", 0) > 0
+        assert report["isolation"].get(f"a->{peer}", 0) > 0
+    report["decision"] = watch(
+        hosts, plan, base / "decision.jsonl", interval=0.5, timeout=60
+    )
+    assert a.off() and hosts.ready(plan)
+    report["decision"]["promoted_timeline"] = hosts.promoted_timeline
+    route(b)
+    wait_for(app.all_routed, "promoted writer failed health checks", 40)
+    state.check("proxy")
+    report["cut_to_verified_read_ms"] = round((time.monotonic() - started) * 1000, 2)
+    report["uncertain_writes_found_after_isolation"] = sum(
+        state.reconcile(lang, app.writers[i % 3], i, None) for lang, i in uncertain
+    )
+    for lang in LANGUAGES:
+        state.check(lang)
+    assert report["uncertain_writes_found_after_isolation"] == 0
+    report["inflight_writes_lost_with_writer"] = sum(
+        not state.reconcile(lang, app.writers[i % 3], i, None) for lang, i in inflight
+    )
+    assert report["inflight_writes_lost_with_writer"] == 3
+    for lang, index, ack in receipts:
+        assert state.reconcile(lang, app.writers[index % 3], index, ack)
+    report["confirmed_before_cut"] = len(receipts)
+    state.after_promotion()
+    for i, lang in enumerate(LANGUAGES, 6):
+        ack = mutation(app, state, (lang, i))
+        assert ack.startswith(b"OK ")
+        assert state.reconcile("proxy", app.writers[i % 3], i, ack)
+    assert hosts.ready(plan) and a.off()
+    report["events"] = [
+        json.loads(line)["event"]
+        for line in (base / "decision.jsonl").read_text().splitlines()
+    ]
+    suffix = ["corroborated"] * report["decision"]["failures"] + [
+        "fence_requested",
+        "fenced",
+        "promotion_requested",
+        "promoted",
+        "ready",
+    ]
+    assert report["events"][-len(suffix) :] == suffix
+    marker = base / f".fence-{plan.system_id}-{plan.timeline}"
+    assert marker.samefile(base / "decision.jsonl")
+    return report
+
+
+def workload(options, guest, app, private):
+    progress("starting the TLS workload from a fourth guest")
+    base = app.lab.base
+    with proxy(base, app.front, unix=True) as ingress:
+        guest.run("mkdir -m 700 bench")
+        for file in ["fleet", "fleet_profile", "sustain", "traffic", "workload"]:
+            script = ROOT / "bench" / (file + ".py")
+            guest.run(f"cat > bench/{file}.py", script.read_text())
+        guest.run(
+            "umask 077; cat > accounts", (private / "accounts").read_text(), timeout=30
+        )
+        guest.run("cat > server.crt", (base / "server.crt").read_text())
+        args = guest.ssh(
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-R",
+            f"127.0.0.1:9443:{ingress}",
+            "-R",
+            f"127.0.0.1:9111:127.0.0.1:{app.traffic}",
+        )
+        command = (
+            "python3 -B bench/fleet.py run --host 127.0.0.1 --port 9443 --ca-file server.crt --accounts accounts "
+            f"--proxy-metrics 9111 --rate {options.rate} --seconds {options.seconds} --workers {options.workers}"
+        )
+        result = subprocess.run(
+            [*args, command],
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            timeout=options.seconds + 90,
+        )
+        if not result.stdout:
+            result.check_returncode()
+        report = json.loads(result.stdout)
+        if result.returncode:
+            report["passed"] = False
+        return report
+
+
+def available_mib(guests):
+    return {
+        guest.name: int(guest.run("df -Pk /var/lib/postgresql | awk 'END {print $4}'"))
+        // 1024
+        for guest in guests
+    }
+
+
+def exercise(options, base, cleanup):
+    require_space(base, 16)
+    lan = Fabric()
+    cleanup.callback(lan.close)
+    vms = [
+        Guest(base, n, i, p)
+        for i, (n, p) in enumerate(
+            zip(("a", "b", "c", "client"), ports(4), strict=True), 11
+        )
+    ]
+    progress("booting isolated guests")
+    for guest in vms:
+        cleanup.callback(guest.kill)
+        guest.boot(options, lan)
+    lan.start()
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(Guest.wait, vms))
+    assert len({guest.boot_id for guest in vms}) == 4
+    a, b, c, client = vms
+    initial = available_mib(vms)
+    if min(initial.values()) < 8192:
+        raise RuntimeError("need 8 GiB available on each guest volume")
+    hosts = Hosts(a, b, c)
+    progress("seeding the replicas")
+    hosts.setup()
+    route = Route(base, client)
+    cleanup.callback(route.close)
+    route(a)
+    lab = SimpleNamespace(
+        base=base,
+        a=hosts.a,
+        env=dict(
+            ENV,
+            PGHOST=str(route.socket.parent),
+            PGUSER="service",
+            PGDATABASE="postgres",
+            PGPORT="5432",
+            PGPASSWORD=hosts.password,
+        ),
+    )
+    app = Stack(lab, cleanup)
+    private = base / "fleet"
+    fleet.provision(private, options.tenants)
+    rows = (private / "manifest").read_bytes().splitlines(keepends=True)
+    assert len(rows) == options.tenants + 1 and rows[-1].endswith(b" probe observer\n")
+    with app.manifest.open("ab") as manifest:
+        manifest.writelines(rows[:-1])
+    for name in LANGUAGES:
+        app.start_node(name)
+    app.start_routing()
+    state = Scenario(app)
+    state.prepare()
+    report = {
+        "guests": len(vms),
+        "initial_free_mib": initial,
+        "postgres": hosts.a.query("SHOW server_version"),
+        "faults": faults(base, app, state, hosts, vms, lan, route),
+    }
+    roster = population.prepare(app, private / "accounts")
+    report["workload"] = workload(options, client, app, private)
+    if not report["workload"]["passed"]:
+        return report
+    report["population"] = population.inventory(hosts.b, report["workload"], roster)
+    assert a.off() and app.all_routed()
+    progress("recovering from the backup on the client guest")
+    report["restore"] = recover(hosts, app, route, client, report["workload"], roster)
+    assert a.off() and app.all_routed()
+    if SCHEMA == "directory":
+        token = (private / "accounts").read_text().splitlines()[0]
+        assert app.request("proxy", "LOOKUP resident", token=token) == b"ERR MISSING\n"
+    report["population"].update(
+        population.after_restore(Node(b, "b", RESTORED), report["workload"])
+    )
+    report["final_free_mib"] = available_mib([b, c, client])
+    lan.counters()
+    return report
+
+
+def main():
+    if not __debug__:
+        raise RuntimeError("assertions required")
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--firmware", type=Path, required=True)
+    parser.add_argument("--tenants", type=int, default=40)
+    parser.add_argument("--rate", type=int, default=8)
+    parser.add_argument("--seconds", type=int, default=6)
+    parser.add_argument("--workers", type=int, default=16)
+    options = parser.parse_args()
+    if not (
+        2 <= options.tenants <= 65000
+        and 1 <= options.seconds <= 1800
+        and 1 <= options.rate <= 500
+        and 1 <= options.workers <= 64
+        and options.tenants
+        <= options.rate * options.seconds
+        <= min(options.tenants * (fleet.profile.MAX_PER_TENANT or 250000), 250000)
+    ):
+        parser.error("invalid workload or tenant coverage")
+    if (
+        SCHEMA == "transfer"
+        and sum(
+            fleet.profile.size(i, options.tenants)
+            for i in range(options.rate * options.seconds)
+        )
+        > 2**30
+    ):
+        parser.error("use at most 1 GiB of scheduled payload on these guest disks")
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as cleanup:
+        try:
+            report = exercise(options, Path(tmp), cleanup)
+        except BaseException:
+            for journal in sorted(Path(tmp).glob("*.jsonl")):
+                progress(journal.name)
+                progress(journal.read_text())
+            raise
+    print(json.dumps(report, sort_keys=True))
+    return int(not report["workload"]["passed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
