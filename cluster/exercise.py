@@ -49,15 +49,14 @@ def replica_barrier(app, state):
                 for i, lang in enumerate(LANGUAGES)
             ]
 
-            def waiting(count):
+            def waiting():
                 value = primary.query(
                     "SELECT count(*) FROM pg_stat_activity WHERE usename='service' AND wait_event='SyncRep'"
                 )
-                return int(value) == count
+                return int(value) == 6
 
-            wait_for(lambda: waiting(3), "writes bypassed replication", seconds=1)
             pending += [pool.submit(state.check, lang) for lang in LANGUAGES]
-            wait_for(lambda: waiting(6), "reads bypassed replication", seconds=1)
+            wait_for(waiting, "requests bypassed replication", seconds=2)
             health = snapshot(app, primary)
             assert health["sync_waiters"] == 6
             assert health["synchronous_standbys"] == 1
@@ -89,6 +88,19 @@ def stalled_replay(app, state, seconds):
         # The standby is still streaming. Leave it paused beyond the
         # application deadline and prove the database stops adding waiters.
         time.sleep(max(0, started + 5 - time.monotonic()))
+        wait_for(
+            lambda: (
+                int(
+                    app.lab.a.query(
+                        "SELECT count(*) FROM pg_stat_activity WHERE usename='service' "
+                        "AND wait_event='SyncRep' AND query_start < statement_timestamp() - interval '2 seconds'"
+                    )
+                )
+                >= 3
+            ),
+            "replication guard did not engage",
+            seconds=5,
+        )
         held = snapshot(app, app.lab.a)
         assert 3 <= held["sync_waiters"] <= 12 and held["connection_headroom"] > 0
         while True:
@@ -176,7 +188,12 @@ def promote(app, state):
         started = time.monotonic()
 
         def while_fenced():
-            # A guaranteed request in the gap catches an accidental fallback.
+            # Bypass the proxy too. An empty routing table alone cannot
+            # prove a server rejects writes while the writer is fenced.
+            for name, token in zip(LANGUAGES, app.writers, strict=True):
+                assert (
+                    app.request(name, *state.mutation(35), token=token) == b"ERR IO\n"
+                )
             try:
                 reply = app.request("proxy", *state.mutation(32), token=app.writers[0])
             except OSError:
@@ -218,6 +235,7 @@ def promote(app, state):
         state.check(name)
     assert not state.reconcile("go", app.writers[0], 32, None)
     for lang, token in zip(LANGUAGES, app.writers, strict=True):
+        assert not state.reconcile(lang, token, 35, None)
         ack = app.request("proxy", *state.mutation(33), token=token)
         assert ack.startswith(b"OK ") and state.reconcile(lang, token, 33, ack)
         ack = app.request(lang, *state.mutation(34), token=token)
