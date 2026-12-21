@@ -7,12 +7,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
-from support import SERVER, Server  # noqa: E402
+from support import SERVER, Server, exchange  # noqa: E402
 
 from client import Client, ServerError  # noqa: E402
 
@@ -116,12 +117,69 @@ def main():
                 else:
                     raise AssertionError("untrusted TLS certificate accepted")
                 exercise(base, client, other)
+                check_lost_reply(base, s, client, alice)
         log = (base / "logs/traffic.log").read_text()
         if "status=200" not in log or any(
             k.read_text().strip() in log for k in (alice, bob)
         ):
             raise AssertionError("traffic log missing or contains credentials")
-        print(f"{SERVER.name}: TLS, enrollment and tenant checks passed")
+        print(
+            f"{SERVER.name}: TLS, enrollment and tenant checks passed (including a lost reply)"
+        )
+
+
+def check_lost_reply(base, server, client, key):
+    """Drop a real reply after the backend commits, before the CLI sees it."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    cert = base / "server.crt"
+    ctx.load_cert_chain(cert, base / "server.key")
+    digest = "a" * 64
+    token = key.read_text().strip()
+    if server.request(f"PUT {digest} 2 0 1", b"a", token) != b"OK PART 1\n":
+        raise AssertionError("failed to stage an upload")
+    command = ["abort", digest]
+    hint = "other writers"
+
+    with socket.socket() as listener, ThreadPoolExecutor(1) as pool:
+        listener.settimeout(6)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+
+        def forward():
+            raw, _ = listener.accept()
+            with raw:
+                raw.settimeout(5)
+                with (
+                    ctx.wrap_socket(raw, server_side=True) as tls,
+                    tls.makefile("rb") as reader,
+                ):
+                    return exchange(server.port, reader.readline(513))
+
+        result = pool.submit(forward)
+        cli = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "client",
+                "--ca",
+                cert,
+                "--port",
+                str(listener.getsockname()[1]),
+                "--token-file",
+                key,
+                *command,
+            ],
+            cwd=ROOT,
+            timeout=12,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.result() != b"OK\n":
+            raise AssertionError("backend rejected the operation")
+        if cli.returncode != 1 or cli.stdout or hint not in cli.stderr:
+            raise AssertionError("lost reply did not produce recovery advice")
+    expect_missing(lambda: client.stat(digest))
 
 
 def expect_missing(query):

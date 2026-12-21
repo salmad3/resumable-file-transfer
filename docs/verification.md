@@ -7,8 +7,8 @@ show which commits passed the [CI checks](../.github/workflows/verify.yml).
 
 ## Build from a fresh checkout
 
-Use macOS or Linux with IPv4 loopback. The server needs a soft descriptor
-limit of at least 256. For the full burst trial, use 4096 or higher.
+Use macOS or Linux with IPv4 loopback. The server needs an effective
+soft descriptor limit of at least 256. For the full burst trial, use 4096 or higher.
 The local measurements used macOS 27.3 on Apple silicon. CI runs on
 Ubuntu 24.04.
 
@@ -51,6 +51,14 @@ local Rust toolchain.
 
 Store live data outside `build/` because `make clean` removes that
 directory. Cargo keeps its own cache under `rust/target/`.
+
+## When a reply disappears
+
+The [TLS test](../tests/edge.py) also starts a one-shot TLS listener.
+It forwards a request to abort a staged upload, waits for success and
+closes the connection without returning the reply. The CLI must exit with
+recovery advice. A separate request through NGINX confirms that the
+upload is gone.
 
 ## Check the boundaries
 
