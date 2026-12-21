@@ -103,6 +103,8 @@ impl Pending {
             deadline: self.deadline,
             prefix: io::Cursor::new(self.buf[end + 1..self.used].to_vec()),
             tenant: id.tenant,
+            #[cfg(feature = "postgres")]
+            principal: id.principal.clone(),
             tenant_name: id.tenant_name.clone(),
         }
     }
@@ -110,6 +112,8 @@ impl Pending {
 
 pub(crate) struct Request {
     pub(crate) tenant: usize,
+    #[cfg(feature = "postgres")]
+    pub(crate) principal: String,
     pub(crate) tenant_name: String,
     pub(crate) deadline: Instant,
     pub(crate) socket: TcpStream,

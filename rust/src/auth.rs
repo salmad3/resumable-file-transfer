@@ -16,6 +16,8 @@ const MAX_BYTES: u64 = (MAX_KEYS * 195) as u64;
 
 pub(crate) struct Identity {
     pub(crate) tenant: usize,
+    #[cfg(feature = "postgres")]
+    pub(crate) principal: String,
     pub(crate) tenant_name: String,
 }
 
@@ -62,6 +64,8 @@ impl Manifest {
             let next = names.len();
             let identity = Identity {
                 tenant: *names.entry(tenant_name).or_insert(next),
+                #[cfg(feature = "postgres")]
+                principal: principal.to_owned(),
                 tenant_name: tenant_name.to_owned(),
             };
             if keys.insert(digest, identity).is_some() {

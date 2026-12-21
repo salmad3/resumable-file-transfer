@@ -23,10 +23,16 @@ use std::{
     time::Instant,
 };
 
-const CHUNK: usize = 1 << 20;
-const MAX_BYTES: usize = 64 << 20;
+pub(crate) const CHUNK: usize = 1 << 20;
+pub(crate) const MAX_BYTES: usize = 64 << 20;
 
-pub(crate) struct Service {
+pub(crate) enum Service {
+    Local(Local),
+    #[cfg(feature = "postgres")]
+    Replicated(Box<crate::postgres::Database>),
+}
+
+pub(crate) struct Local {
     root: File,
     // None means inventory is required before the next operation.
     counts: Vec<Mutex<Option<usize>>>,
@@ -334,7 +340,7 @@ impl<'a> Transfer<'a> {
     }
 }
 
-impl Service {
+impl Local {
     pub(crate) fn new(root: &Path, tenants: usize, limit: usize) -> io::Result<Self> {
         let root = directory(CWD, root)?;
         flock(&root, FlockOperation::NonBlockingLockExclusive)?;
@@ -394,6 +400,23 @@ impl Service {
         *count = used;
         Ok(reply)
     }
+}
+
+impl Service {
+    pub(crate) fn new(root: &Path, tenants: usize, limit: usize) -> io::Result<Self> {
+        // The binary and the explicit store selection must agree. A missing
+        // database must never send a clustered worker back to local storage.
+        let cluster = root.as_os_str() == "@postgres";
+        if cluster != cfg!(feature = "postgres") {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        #[cfg(feature = "postgres")]
+        if cluster {
+            let db = crate::postgres::Database::new(limit)?;
+            return Ok(Self::Replicated(Box::new(db)));
+        }
+        Local::new(root, tenants, limit).map(Self::Local)
+    }
 
     pub(crate) fn handle(&self, r: &mut Request, args: &[&str]) -> io::Result<()> {
         let Some(mut t) = Transfer::parse(args) else {
@@ -404,11 +427,22 @@ impl Service {
         {
             return r.reply("ERR BAD");
         }
-        self.operate(r.tenant, &r.tenant_name, &t, || {
-            Instant::now() >= r.deadline
-        })
-        .unwrap_or(Reply::Error("IO"))
-        .send(r)
+        match self {
+            Service::Local(store) => store
+                .operate(r.tenant, &r.tenant_name, &t, || {
+                    Instant::now() >= r.deadline
+                })
+                .unwrap_or(Reply::Error("IO"))
+                .send(r),
+            #[cfg(feature = "postgres")]
+            Service::Replicated(db) => {
+                let body = match &t.op {
+                    Operation::Put { chunk, .. } => chunk.as_slice(),
+                    _ => &[],
+                };
+                db.apply(r, args, body)
+            }
+        }
     }
 }
 
@@ -419,6 +453,19 @@ mod tests {
         fs,
         os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     };
+
+    #[test]
+    fn refuses_a_store_that_does_not_match_the_build() {
+        let other = if cfg!(feature = "postgres") {
+            "."
+        } else {
+            "@postgres"
+        };
+        assert!(matches!(
+            Service::new(Path::new(other), 1, 1),
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput
+        ));
+    }
 
     #[test]
     fn fall_back_only_for_unsupported_flushes() {
@@ -465,7 +512,7 @@ mod tests {
             .open(&blob)?;
         fs::hard_link(&blob, &stage)?;
 
-        let service = Service::new(&root, 1, 1)?;
+        let service = Local::new(&root, 1, 1)?;
         let t = Transfer::parse(&["STAT", hash]).unwrap();
         let mut times = [false, true].into_iter();
         let result = service.operate(0, "alpha", &t, || times.next().unwrap());

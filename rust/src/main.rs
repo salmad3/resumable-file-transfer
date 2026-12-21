@@ -1,4 +1,6 @@
 mod auth;
+#[cfg(feature = "postgres")]
+mod postgres;
 mod server;
 mod service;
 mod wire;
