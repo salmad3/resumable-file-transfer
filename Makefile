@@ -27,7 +27,11 @@ build/sanitize: $(SOURCES) $(HEADERS) Makefile FORCE | build
 FORCE:
 
 test: test-c
-test-c: c
+build/accept: tests/accept.c c/accept.h Makefile | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(STRICT) $< $(LDFLAGS) -o $@
+
+test-c: c build/accept
+	./build/accept
 	SERVER=build/c-server $(TEST)
 
 sanitize: build/sanitize

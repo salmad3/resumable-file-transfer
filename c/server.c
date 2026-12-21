@@ -1,3 +1,4 @@
+#include "accept.h"
 #include "auth.h"
 #include "service.h"
 #include "wire.h"
@@ -216,18 +217,13 @@ static bool serve(int listener) {
         for (size_t i = 0; i < 64 && !stopped; ++i) {
             int fd = accept(listener, NULL, NULL);
             if (fd < 0) {
-                if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ||
-                    errno == ECONNABORTED || errno == ECONNRESET)
-                    break;
-                // Back off on temporary socket, interface or memory pressure.
-                if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM ||
-                    errno == ENETDOWN || errno == ENETUNREACH || errno == EHOSTUNREACH ||
-                    errno == EPROTO) {
+                AcceptAction action = classify_accept(errno);
+                if (action == ACCEPT_BACKOFF)
                     nanosleep(&(struct timespec){.tv_nsec = 10000000}, NULL);
-                    break;
+                else if (action == ACCEPT_FATAL) {
+                    ok = false;
+                    stopped = 1;
                 }
-                ok = false;
-                stopped = 1;
                 break;
             }
             ++accepted;

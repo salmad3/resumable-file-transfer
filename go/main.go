@@ -180,6 +180,35 @@ func (d *dispatcher) worker(s *service) {
 	}
 }
 
+type acceptAction uint8
+
+const (
+	acceptFatal acceptAction = iota
+	acceptRetry
+	acceptBackoff
+)
+
+// Accept can report network errors from a pending connection. Back off
+// on those errors and resource pressure without hiding a broken listener.
+func classifyAccept(err error) acceptAction {
+	var code syscall.Errno
+	if !errors.As(err, &code) {
+		return acceptFatal
+	}
+	switch code {
+	case syscall.ECONNRESET, syscall.ECONNABORTED, syscall.EINTR:
+		return acceptRetry
+	case syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM,
+		syscall.ENETDOWN, syscall.ENETUNREACH, syscall.EHOSTDOWN, syscall.EHOSTUNREACH,
+		syscall.EPROTO, syscall.ENOPROTOOPT, syscall.EOPNOTSUPP:
+		return acceptBackoff
+	}
+	if isNoNetwork(code) {
+		return acceptBackoff
+	}
+	return acceptFatal
+}
+
 func (d *dispatcher) run(ctx context.Context, l net.Listener, s *service) error {
 	ctx, stop := context.WithCancel(ctx)
 	closeListener := context.AfterFunc(ctx, func() { l.Close() })
@@ -200,13 +229,10 @@ func (d *dispatcher) run(ctx context.Context, l net.Listener, s *service) error 
 			if ctx.Err() != nil {
 				return nil
 			}
-			if errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EINTR) {
+			switch classifyAccept(err) {
+			case acceptRetry:
 				continue
-			}
-			if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
-				errors.Is(err, syscall.ENOMEM) || errors.Is(err, syscall.ENOBUFS) ||
-				errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.ENETUNREACH) ||
-				errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.EPROTO) {
+			case acceptBackoff:
 				time.Sleep(10 * time.Millisecond)
 				continue
 			}

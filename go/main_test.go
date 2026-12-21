@@ -3,11 +3,35 @@ package main
 import (
 	"crypto/sha256"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+func TestClassifyAccept(t *testing.T) {
+	for _, tc := range []struct {
+		want   acceptAction
+		errors []error
+	}{
+		{acceptRetry, []error{syscall.ECONNABORTED, syscall.ECONNRESET, syscall.EINTR}},
+		{acceptBackoff, []error{
+			syscall.EMFILE, syscall.ENFILE, syscall.ENOBUFS, syscall.ENOMEM,
+			syscall.ENETDOWN, syscall.ENETUNREACH, syscall.EHOSTDOWN, syscall.EHOSTUNREACH,
+			syscall.EPROTO, syscall.ENOPROTOOPT, syscall.EOPNOTSUPP,
+		}},
+		{acceptFatal, []error{syscall.EBADF, syscall.EINVAL, syscall.ENOTSOCK, net.ErrClosed}},
+	} {
+		for _, err := range tc.errors {
+			wrapped := &net.OpError{Op: "accept", Net: "tcp", Err: os.NewSyscallError("accept", err)}
+			if got := classifyAccept(wrapped); got != tc.want {
+				t.Errorf("%v returned %d, want %d", wrapped, got, tc.want)
+			}
+		}
+	}
+}
 
 func TestManifestRotation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "accounts")
