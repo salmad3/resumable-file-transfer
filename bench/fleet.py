@@ -1,6 +1,7 @@
 """Schedule complete workflows against a private TLS test deployment."""
 
 import argparse
+import errno
 import ipaddress
 import json
 import os
@@ -13,14 +14,14 @@ import sys
 import time
 from array import array
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import ExitStack
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
+from contextlib import ExitStack, nullcontext
 from hashlib import sha256
 from pathlib import Path
 
 import fleet_profile as profile
 from sustain import SECOND, distribution, remaining
-from traffic import sessions
+from traffic import CounterError, session_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_TENANTS = 65535  # Reserve a manifest row for the health probe.
@@ -107,7 +108,7 @@ class Endpoint:
                     block = stream.recv(min(65536, profile.MAX_REPLY + 1 - len(reply)))
                     if not block:
                         if not reply:
-                            raise ConnectionError("empty reply")
+                            raise EmptyReply("empty reply")
                         return bytes(reply)
                     reply.extend(block)
                 raise ValueError("oversized reply")
@@ -115,6 +116,39 @@ class Endpoint:
 
 class Refused(Exception):
     pass
+
+
+class EmptyReply(ConnectionError):
+    pass
+
+
+class BackendIO(OSError):
+    pass
+
+
+def io_cause(error):
+    # Never store arbitrary exception text, token material or server replies.
+    if isinstance(error, BackendIO):
+        return "backend_io"
+    if isinstance(error, EmptyReply):
+        return "empty_reply"
+    if isinstance(error, ssl.SSLError):
+        return "tls"
+    if isinstance(error, ConnectionRefusedError):
+        return "refused"
+    if isinstance(error, ConnectionResetError):
+        return "reset"
+    if isinstance(error, BrokenPipeError):
+        return "broken_pipe"
+    if error.errno in (errno.EADDRNOTAVAIL, errno.EADDRINUSE):
+        return "local_address"
+    return "other_socket"
+
+
+class Samples(list):
+    """Command timings and the I/O cause of a failed workflow, if any."""
+
+    io_cause = None
 
 
 class Workflow:
@@ -125,7 +159,7 @@ class Workflow:
 
     def run(self, index, due):
         start = time.monotonic_ns()
-        samples = []
+        samples = Samples()
         tenant = index % len(self.keys)
         expires = due + 15 * SECOND
         status = "ok"
@@ -145,7 +179,7 @@ class Workflow:
                 if reply == b"ERR FULL\n":
                     raise Refused("quota")
                 if reply == b"ERR IO\n":
-                    raise OSError("backend unavailable")
+                    raise BackendIO("backend unavailable")
                 if expected is None:
                     return reply
                 header = expected.encode("ascii") + b"\n"
@@ -163,8 +197,9 @@ class Workflow:
             status = "timeout"
         except ssl.SSLCertVerificationError:
             raise
-        except OSError:
+        except OSError as error:
             status = "transport_or_io"
+            samples.io_cause = io_cause(error)
         except Refused as reason:
             status = str(reason)
         except ValueError:
@@ -176,6 +211,7 @@ class Totals:
     def __init__(self):
         self.outcomes = Counter()
         self.failed_steps = Counter()
+        self.io_causes = Counter()
         self.tenants = set()
         self.units = 0
         self.latency = array("Q")
@@ -185,6 +221,8 @@ class Totals:
     def record(self, tenant, result):
         status, samples, lag, latency, units = result
         self.outcomes[status] += 1
+        if status == "transport_or_io":
+            self.io_causes[samples.io_cause] += 1
         self.lag.append(lag)
         self.latency.append(latency)
         for label, duration in samples:
@@ -197,17 +235,24 @@ class Totals:
         else:
             self.failed_steps[samples[-1][0] if samples else "prepare"] += 1
 
-    def report(self, *, detail=False):
+    def counts(self):
         counts = self.outcomes
-        result = {
+        return {
             "scheduled": sum(counts.values()),
+            "completed": len(self.latency),
             "ok": counts["ok"],
             "tenant_successes": len(self.tenants),
             "dropped": counts["scheduler_late"] + counts["queue_full"],
             "failures": {k: count for k, count in counts.items() if k != "ok"},
             "failed_steps": dict(self.failed_steps),
+            "io_causes": dict(self.io_causes),
             "commands": sum(map(len, self.steps.values())),
             profile.UNIT: self.units,
+        }
+
+    def report(self, *, detail=False):
+        result = {
+            **self.counts(),
             "workflow_ms": distribution(self.latency),
             "dispatch_ms": distribution(self.lag),
         }
@@ -217,6 +262,71 @@ class Totals:
                 for k, v in sorted(self.steps.items())
             }
         return result
+
+
+class Checkpoints:
+    """Emit cumulative aggregates without sorting latency samples on the hot path."""
+
+    def __init__(self, stream, mirror, run_id, total):
+        self.stream = stream
+        self.mirror = mirror
+        self.run_id = run_id
+        self.total = total
+        self.active = stream is not None or mirror
+
+    def start(self, options, tenants):
+        self.start_ns = time.monotonic_ns()
+        self.next_ns = self.start_ns + SECOND
+        self.emit(
+            "start",
+            rate_per_second=options.rate,
+            scheduled_seconds=options.seconds,
+            workers=options.workers,
+            tenants=tenants,
+        )
+        return self.start_ns
+
+    def emit(self, phase, pending=0, **fields):
+        if not self.active:
+            return
+        now = time.monotonic_ns()
+        elapsed = now - self.start_ns
+        if phase == "running":
+            if now < self.next_ns:
+                return
+            # A stalled scheduler cannot reconstruct missing observations.
+            self.next_ns = self.start_ns + (elapsed // SECOND + 1) * SECOND
+        counts = self.total.counts()
+        counts["scheduled"] += pending
+        record = {
+            "phase": phase,
+            "service": profile.SCHEMA,
+            "run_id": self.run_id,
+            "unix_time": time.time(),
+            "elapsed_seconds": round(elapsed / SECOND, 6),
+            "pending": pending,
+            **counts,
+            **fields,
+        }
+        line = json.dumps(record, separators=(",", ":"), sort_keys=True)
+        try:
+            if self.stream is not None:
+                self.stream.write((line + "\n").encode("ascii"))
+                self.stream.flush()
+        finally:
+            if self.mirror:
+                print("checkpoint " + line, file=sys.stderr, flush=True)
+
+    def drain(self, pending):
+        if not self.active:
+            yield from as_completed(tuple(pending))
+            return
+        # Keep reporting even when every remaining worker is blocked.
+        while pending:
+            timeout = max(0, self.next_ns - time.monotonic_ns()) / SECOND
+            done, _ = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+            yield from done
+            self.emit("running", len(pending))
 
 
 def measure(options, endpoint, keys):
@@ -231,43 +341,73 @@ def measure(options, endpoint, keys):
     if limit is not None and offered > len(keys) * limit:
         raise ValueError(f"schedule at most {limit} workflows per tenant")
 
+    path = getattr(options, "checkpoint", None)
+    mirror = getattr(options, "checkpoint_stderr", False)
+    with private_file(path) if path is not None else nullcontext() as stream:
+        progress = Checkpoints(stream, mirror, run_id, total)
+        return schedule(options, worker, total, intervals, progress)
+
+
+def schedule(options, worker, total, intervals, progress):
+    offered = options.rate * options.seconds
+    keys = worker.keys
+
     def collect(future):
-        index = pending.pop(future)
         result = future.result()
+        index = pending.pop(future)
         for bucket in (total, intervals[index // (WINDOW * options.rate)]):
             bucket.record(index % len(keys), result)
 
-    before = sessions(options.proxy_metrics) if options.proxy_metrics else None
+    try:
+        before = (
+            session_snapshot(options.proxy_metrics) if options.proxy_metrics else None
+        )
+    except CounterError as error:
+        progress.start(options, len(keys))
+        progress.emit("aborted", passed=False, metrics_error=f"initial_{error.reason}")
+        raise
     with ThreadPoolExecutor(max_workers=options.workers) as pool:
         pending = {}
         cpu_start = time.process_time()
-        start = time.monotonic_ns()
-        for i in range(offered):
-            due = start + i * SECOND // options.rate
-            while (delay := due - time.monotonic_ns()) > 0:
-                time.sleep(delay / SECOND)
-            for future in tuple(pending):
-                if future.done():
-                    collect(future)
-            if time.monotonic_ns() - due > 50_000_000:
-                reason = "scheduler_late"
-            elif len(pending) >= 2 * options.workers:
-                reason = "queue_full"
-            else:
-                pending[pool.submit(worker.run, i, due)] = i
-                continue
-            total.outcomes[reason] += 1
-            intervals[i // (WINDOW * options.rate)].outcomes[reason] += 1
-        for future in as_completed(tuple(pending)):
-            collect(future)
+        start = progress.start(options, len(keys))
+        try:
+            for i in range(offered):
+                due = start + i * SECOND // options.rate
+                while (delay := due - time.monotonic_ns()) > 0:
+                    time.sleep(delay / SECOND)
+                for future in tuple(pending):
+                    if future.done():
+                        collect(future)
+                reason = None
+                if time.monotonic_ns() - due > 50_000_000:
+                    reason = "scheduler_late"
+                elif len(pending) >= 2 * options.workers:
+                    reason = "queue_full"
+                else:
+                    pending[pool.submit(worker.run, i, due)] = i
+                if reason:
+                    total.outcomes[reason] += 1
+                    intervals[i // (WINDOW * options.rate)].outcomes[reason] += 1
+                # Account for this arrival before writing a checkpoint.
+                progress.emit("running", len(pending))
+            for future in progress.drain(pending):
+                collect(future)
+        except BaseException as error:
+            reason = (
+                "certificate"
+                if isinstance(error, ssl.SSLCertVerificationError)
+                else "interrupted"
+            )
+            progress.emit("aborted", len(pending), passed=False, reason=reason)
+            raise
     elapsed = (time.monotonic_ns() - start) / SECOND
     cpu = time.process_time() - cpu_start
     duration = max(elapsed, options.seconds)
-    after = sessions(options.proxy_metrics) if before else None
+    progress.emit("drained")
     report = total.report(detail=True)
     report.update(
         service=profile.SCHEMA,
-        run_id=run_id,
+        run_id=worker.run_id,
         tenants=len(keys),
         transport="TLS 1.3",
         scheduled_seconds=options.seconds,
@@ -286,16 +426,39 @@ def measure(options, endpoint, keys):
     passed = report["scheduled"] == report["ok"] == offered and len(
         total.tenants
     ) == len(keys)
-    if before:
-        routed = {name: after[name] - before[name] for name in before}
-        report["routed_sessions"] = routed
-        passed = (
-            passed
-            and min(routed.values()) > 0
-            and sum(routed.values()) == report["commands"]
-        )
+    evidence = (
+        route_evidence(options.proxy_metrics, before, report["commands"])
+        if before
+        else {}
+    )
+    # An external deployment can omit its exporter. Mark that case explicitly
+    # even when every client workflow succeeds.
+    evidence["metrics_verified"] = bool(before) and "metrics_error" not in evidence
+    passed = passed and "metrics_error" not in evidence
+    progress.emit("final", passed=passed, **evidence)
+    report.update(evidence)
     report["passed"] = passed
     return report
+
+
+def route_evidence(port, before, commands):
+    try:
+        proxy, after = session_snapshot(port)
+    except CounterError as error:
+        return {"metrics_error": f"final_{error.reason}"}
+
+    initial_proxy, initial = before
+    if proxy != initial_proxy:
+        return {"metrics_error": "proxy_changed"}
+    routed = {name: after[name] - initial[name] for name in initial}
+    if min(routed.values()) < 0:
+        return {"metrics_error": "counter_reset"}
+    evidence = {"routed_sessions": routed}
+    if min(routed.values()) == 0:
+        evidence["metrics_error"] = "missing_route"
+    elif sum(routed.values()) != commands:
+        evidence["metrics_error"] = "session_mismatch"
+    return evidence
 
 
 def local(options):
@@ -344,6 +507,14 @@ def main():
             "--rate", type=int, required=True, help="workflow starts per second"
         )
         mode.add_argument("--workers", type=int, default=16)
+        mode.add_argument(
+            "--checkpoint", type=Path, help="new private JSONL progress file"
+        )
+        mode.add_argument(
+            "--checkpoint-stderr",
+            action="store_true",
+            help="mirror JSONL progress to stderr with a checkpoint prefix",
+        )
 
     opts = parser.parse_args()
     try:

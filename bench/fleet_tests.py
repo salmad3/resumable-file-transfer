@@ -159,7 +159,10 @@ class Scheduling(unittest.TestCase):
         snapshot = {"c": 0, "go": 0, "rust": 0}
         result = ("ok", [("step", 1)] * 3, 0, 3, 1)
         with (
-            patch("fleet.sessions", side_effect=[snapshot, counters]),
+            patch(
+                "fleet.session_snapshot",
+                side_effect=[("trial", snapshot), ("trial", counters)],
+            ),
             patch("fleet.time", Clock(late)) as clock,
             patch.object(fleet.Workflow, "run", return_value=result),
         ):

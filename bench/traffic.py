@@ -1,8 +1,21 @@
 """Read per-server counters from the local HAProxy Prometheus endpoint."""
 
 import http.client
+import re
+from decimal import Decimal, InvalidOperation
 
 LANGUAGES = ("c", "go", "rust")
+SERVER = re.compile(r'(?:\{|,)\s*server="(c|go|rust)"(?=\s*[,}])')
+PROXY = re.compile(r'(?:\{|,)\s*proxy="([^"]*)"(?=\s*[,}])')
+SAMPLE = re.compile(r"[ \t]+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)[ \t]*")
+
+
+class CounterError(RuntimeError):
+    """Only fixed failure labels may appear in benchmark reports."""
+
+    def __init__(self, reason):
+        super().__init__(f"{reason} HAProxy session counters")
+        self.reason = reason
 
 
 def scrape(port, path="/metrics"):
@@ -15,27 +28,79 @@ def scrape(port, path="/metrics"):
         connection.close()
 
 
-def metric(port, name):
+def _metric(port, name):
     try:
         code, text = scrape(port)
-    except OSError:
-        return {}
+    except TimeoutError as error:
+        raise CounterError("timeout") from error
+    except (OSError, http.client.HTTPException) as error:
+        raise CounterError("transport") from error
+    except UnicodeError as error:
+        raise CounterError("malformed") from error
     if code != 200:
-        return {}
+        raise CounterError("http")
     result = {}
+    sources = set()
     for line in text.splitlines():
         if not line.startswith("haproxy_server_" + name + "{"):
             continue
         if "state=" in line and 'state="UP"' not in line:
             continue
-        for lang in LANGUAGES:
-            if f'server="{lang}"' in line:
-                result[lang] = int(float(line.split()[-1]))
-    return result
+        servers = SERVER.findall(line)
+        if not servers:
+            continue
+        proxies = PROXY.findall(line)
+        if len(servers) != 1 or len(proxies) > 1:
+            raise CounterError("duplicate")
+        sources.add(proxies[0] if proxies else None)
+        if len(sources) != 1:
+            raise CounterError("mixed_proxy")
+        # One dedicated exporter must supply exactly one integer per language.
+        # Keep large counters exact even when the exporter uses exponents.
+        lang = servers[0]
+        if lang in result:
+            raise CounterError("duplicate")
+        sample = SAMPLE.fullmatch(line.rpartition("}")[2])
+        if not sample:
+            raise CounterError("malformed")
+        try:
+            value = Decimal(sample[1])
+        except InvalidOperation as error:
+            raise CounterError("malformed") from error
+        if not (
+            value.is_finite()
+            and 0 <= value < 2**64
+            and value == value.to_integral_value()
+        ):
+            raise CounterError("malformed")
+        result[lang] = int(value)
+    return next(iter(sources), None), result
+
+
+def metric(port, name):
+    try:
+        _, counters = _metric(port, name)
+        return counters
+    except CounterError:
+        return {}
+
+
+def _session_counts(port):
+    proxy, counters = _metric(port, "sessions_total")
+    if set(counters) != set(LANGUAGES):
+        raise CounterError("incomplete")
+    return proxy, counters
 
 
 def sessions(port):
-    counters = metric(port, "sessions_total")
-    if set(counters) != set(LANGUAGES):
-        raise RuntimeError("incomplete HAProxy session counters")
+    """Return the language map for callers inspecting one scrape."""
+    _, counters = _session_counts(port)
     return counters
+
+
+def session_snapshot(port):
+    """Retain the proxy label when comparing two samples across a trial."""
+    proxy, counters = _session_counts(port)
+    if not proxy or not proxy.strip():
+        raise CounterError("missing_proxy")
+    return proxy, counters

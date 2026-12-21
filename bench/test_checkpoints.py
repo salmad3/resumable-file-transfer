@@ -1,0 +1,338 @@
+"""Keep client evidence if the exporter or interrupted trial cannot report."""
+
+import errno
+import http.client
+import io
+import json
+import os
+import ssl
+import stat
+import sys
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import fleet
+import traffic
+
+KEYS = [b"a" * 64, b"b" * 64]
+SUCCESS = ("ok", [("command", 1)] * 3, 0, 3, 1)
+
+
+def exporter(c, go, rust):
+    return 200, "\n".join(
+        f'haproxy_server_sessions_total{{proxy="test",server="{lang}"}} {count}'
+        for lang, count in zip(traffic.LANGUAGES, [c, go, rust], strict=True)
+    )
+
+
+def records(path):
+    return [json.loads(row) for row in path.read_text().splitlines()]
+
+
+class Clock:
+    process_time = staticmethod(time.process_time)
+
+    def __init__(self):
+        self.now = 0
+
+    def monotonic_ns(self):
+        return self.now
+
+    def time(self):
+        return 1000 + self.now / fleet.SECOND
+
+    def sleep(self, seconds):
+        self.now += round(seconds * fleet.SECOND)
+
+
+class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "events.jsonl"
+        self.options = SimpleNamespace(
+            rate=2, seconds=1, workers=2, proxy_metrics=9999, checkpoint=self.path
+        )
+
+    def trial(self, responses, **worker):
+        with (
+            patch("fleet.time", Clock()),
+            patch.object(fleet.Workflow, "run", **worker),
+            patch("traffic.scrape", side_effect=responses),
+        ):
+            return fleet.measure(self.options, None, KEYS)
+
+    def test_create_exclusively_and_mirror_matching_aggregates(self):
+        self.options.seconds = 3
+        self.options.workers = 4
+        self.options.checkpoint_stderr = True
+        with redirect_stderr(io.StringIO()) as stderr:
+            report = self.trial(
+                [exporter(0, 0, 0), exporter(6, 6, 6)], return_value=SUCCESS
+            )
+        self.assertTrue(report["passed"])
+        self.assertTrue(report["metrics_verified"])
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+        rows = records(self.path)
+        self.assertEqual(
+            [r["phase"] for r in rows],
+            ["start", "running", "running", "drained", "final"],
+        )
+        self.assertEqual(rows[0]["tenants"], 2)
+        self.assertEqual(rows[0]["rate_per_second"] * rows[0]["scheduled_seconds"], 6)
+        # Each checkpoint includes the arrival due on that tick.
+        self.assertEqual([r["scheduled"] for r in rows], [0, 3, 5, 6, 6])
+        self.assertEqual([r["elapsed_seconds"] for r in rows], [0, 1, 2, 2.5, 2.5])
+        self.assertEqual(
+            stderr.getvalue().splitlines(),
+            ["checkpoint " + line for line in self.path.read_text().splitlines()],
+        )
+        for row in rows:
+            self.assertEqual(row["run_id"], report["run_id"])
+            self.assertEqual(
+                row["scheduled"], row["completed"] + row["pending"] + row["dropped"]
+            )
+        self.assertEqual(rows[-1]["commands"], 18)
+        with self.assertRaises(FileExistsError):
+            self.trial([], return_value=SUCCESS)
+        self.assertEqual(records(self.path), rows)
+
+    def test_stderr_only_and_status_when_final_scrape_fails(self):
+        command = [
+            "fleet.py",
+            "run",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            "9443",
+            "--ca-file",
+            "cert",
+            "--accounts",
+            "accounts",
+            "--proxy-metrics",
+            "9111",
+            "--rate",
+            "2",
+            "--seconds",
+            "1",
+            "--checkpoint-stderr",
+        ]
+        mask = os.umask(0o077)
+        self.addCleanup(os.umask, mask)
+        with (
+            patch.object(sys, "argv", command),
+            patch("fleet.time", Clock()),
+            patch("fleet.credentials", return_value=KEYS),
+            patch("fleet.Endpoint"),
+            patch.object(fleet.Workflow, "run", return_value=SUCCESS),
+            patch(
+                "traffic.scrape",
+                side_effect=[exporter(0, 0, 0), TimeoutError("private")],
+            ),
+            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            self.assertEqual(fleet.main(), 1)
+        report = json.loads(stdout.getvalue())
+        self.assertNotIn("private", stdout.getvalue() + stderr.getvalue())
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["metrics_verified"])
+        self.assertEqual(report["metrics_error"], "final_timeout")
+        self.assertEqual(report["scheduled"], report["ok"])
+        self.assertEqual(report["commands"], 6)
+        self.assertNotIn("routed_sessions", report)
+        final = json.loads(
+            stderr.getvalue().splitlines()[-1].removeprefix("checkpoint ")
+        )
+        self.assertEqual(final["metrics_error"], "final_timeout")
+        self.assertFalse(final["passed"])
+
+    def test_drained_before_terminal_scrape(self):
+        started = False
+
+        def lose_exporter(port):
+            nonlocal started
+            if not started:
+                started = True
+                return exporter(0, 0, 0)
+            saved = records(self.path)[-1]
+            self.assertEqual(saved["phase"], "drained")
+            self.assertEqual(saved["ok"], 2)
+            self.assertNotIn("passed", saved)
+            return 200, ""
+
+        report = self.trial(lose_exporter, return_value=SUCCESS)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["metrics_error"], "final_incomplete")
+        self.assertEqual(report["intervals"][0]["ok"], 2)
+
+    def test_missing_initial_scrape_aborts_without_traffic(self):
+        with (
+            self.assertRaises(traffic.CounterError),
+            patch("traffic.scrape", side_effect=http.client.IncompleteRead(b"private")),
+            patch.object(fleet.Workflow, "run") as worker,
+        ):
+            fleet.measure(self.options, None, KEYS)
+        worker.assert_not_called()
+        event = records(self.path)[-1]
+        self.assertEqual(event["phase"], "aborted")
+        self.assertFalse(event["passed"])
+        self.assertEqual(event["scheduled"], 0)
+        self.assertEqual(event["metrics_error"], "initial_transport")
+        self.assertNotIn("private", self.path.read_text())
+
+    def test_external_without_exporter_does_not_claim_routing_coverage(self):
+        self.options.proxy_metrics = None
+        report = self.trial([], return_value=SUCCESS)
+        self.assertTrue(report["passed"])
+        self.assertFalse(report["metrics_verified"])
+        self.assertFalse(records(self.path)[-1]["metrics_verified"])
+        self.assertNotIn("routed_sessions", report)
+
+    def test_reject_bad_evidence_while_retaining_totals(self):
+        valid = exporter(1, 1, 1)
+        for response, reason in (
+            (exporter(0, 5, 4), "counter_reset"),
+            (exporter(1, 4, 4), "missing_route"),
+            (exporter(3, 3, 2), "session_mismatch"),
+            ((503, "unavailable"), "final_http"),
+            ((200, valid[1] + "\n" + valid[1]), "final_duplicate"),
+            (
+                (200, valid[1].replace('proxy="test"', 'proxy="other"', 1)),
+                "final_mixed_proxy",
+            ),
+            (exporter("NaN", 3, 3), "final_malformed"),
+            (exporter("7 3", 3, 3), "final_malformed"),
+            (exporter("0_3", 3, 3), "final_malformed"),
+            (exporter("1.5", 3, 3), "final_malformed"),
+            (exporter(-1, 3, 3), "final_malformed"),
+            (exporter("1e100", 3, 3), "final_malformed"),
+            (ConnectionRefusedError(), "final_transport"),
+        ):
+            with self.subTest(reason=reason):
+                report = self.trial([valid, response], return_value=SUCCESS)
+                self.assertFalse(report["passed"])
+                self.assertEqual(report["metrics_error"], reason)
+                self.assertEqual(report["commands"], 6)
+                self.assertEqual(records(self.path)[-1]["metrics_error"], reason)
+                self.path.unlink()
+
+    def test_proxy_switch_invalidates_matching_deltas(self):
+        # These counters would otherwise account for every command.
+        _, final = exporter(3, 3, 3)
+        replacement = final.replace('proxy="test"', 'proxy="private-name"')
+        report = self.trial(
+            [exporter(1, 1, 1), (200, replacement)], return_value=SUCCESS
+        )
+        self.assertEqual(report["commands"], 6)
+        self.assertEqual(report["ok"], 2)
+        self.assertFalse(report["passed"])
+        self.assertFalse(report["metrics_verified"])
+        self.assertEqual(report["metrics_error"], "proxy_changed")
+        self.assertNotIn("routed_sessions", report)
+        self.assertEqual(records(self.path)[-1]["metrics_error"], "proxy_changed")
+        self.assertNotIn("private-name", self.path.read_text())
+
+    def test_unlabeled_counts_only_support_single_scrapes(self):
+        _, body = exporter(1, 2, 3)
+        for label in ("", 'proxy="",', 'proxy=" ",'):
+            with (
+                self.subTest(label=label),
+                patch(
+                    "traffic.scrape",
+                    return_value=(200, body.replace('proxy="test",', label)),
+                ),
+            ):
+                self.assertEqual(traffic.sessions(9111), {"c": 1, "go": 2, "rust": 3})
+                with self.assertRaisesRegex(traffic.CounterError, "missing_proxy"):
+                    traffic.session_snapshot(9111)
+
+    def test_verification_failure_stops_trial(self):
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.trial(
+                [exporter(0, 0, 0)], side_effect=ssl.SSLCertVerificationError("private")
+            )
+        event = records(self.path)[-1]
+        self.assertEqual(event["phase"], "aborted")
+        self.assertEqual(event["reason"], "certificate")
+        self.assertFalse(event["passed"])
+        self.assertNotIn("private", self.path.read_text())
+
+    def test_large_counter_deltas_are_exact(self):
+        before = 2**53
+        report = self.trial(
+            [exporter(before, 0, 0), exporter(before + 1, "2e+0", "3.0")],
+            return_value=SUCCESS,
+        )
+        self.assertTrue(report["passed"])
+        self.assertEqual(report["routed_sessions"], {"c": 1, "go": 2, "rust": 3})
+
+    def test_queue_drops_and_hung_drain(self):
+        clock = Clock()
+        executor = Mock()
+        jobs = [Mock(), Mock()]
+        for job in jobs:
+            job.done.return_value = False
+            job.result.return_value = SUCCESS
+        executor.submit.side_effect = jobs
+        self.options.proxy_metrics = None
+        self.options.rate = 4
+        self.options.workers = 1
+
+        def wait(jobs, timeout, return_when):
+            clock.sleep(timeout)
+            return (
+                (set(jobs), set())
+                if clock.now >= 2 * fleet.SECOND
+                else (set(), set(jobs))
+            )
+
+        with (
+            patch("fleet.time", clock),
+            patch("fleet.wait", side_effect=wait),
+            patch("fleet.ThreadPoolExecutor") as pool,
+        ):
+            pool.return_value.__enter__.return_value = executor
+            report = fleet.measure(self.options, None, KEYS)
+        self.assertFalse(report["passed"])
+        rows = records(self.path)
+        self.assertEqual(report["completed"], 2)
+        self.assertEqual(report["intervals"][0]["completed"], 2)
+        self.assertEqual(rows[1]["elapsed_seconds"], 1)
+        self.assertEqual(rows[1]["scheduled"], 4)
+        self.assertEqual(rows[1]["dropped"], 2)
+        self.assertEqual(rows[1]["pending"], 2)
+        self.assertEqual(rows[1]["completed"], 0)
+        self.assertEqual(rows[-1]["completed"], 2)
+        self.assertEqual(rows[-1]["pending"], 0)
+        self.assertEqual(rows[-1]["failures"], {"queue_full": 2})
+
+    def test_socket_and_backend_failures_are_distinct_without_leaking_data(self):
+        for response, reason in (
+            (b"ERR IO\n", "backend_io"),
+            (OSError(errno.EADDRNOTAVAIL, "private"), "local_address"),
+            (ConnectionRefusedError("private"), "refused"),
+            (ConnectionResetError("private"), "reset"),
+            (BrokenPipeError("private"), "broken_pipe"),
+            (ssl.SSLError("private"), "tls"),
+            (fleet.EmptyReply("private"), "empty_reply"),
+            (OSError("private"), "other_socket"),
+        ):
+            with self.subTest(reason=reason):
+                endpoint = Mock()
+                endpoint.exchange.side_effect = [response]
+                result = fleet.Workflow(endpoint, KEYS, "trial").run(
+                    0, time.monotonic_ns()
+                )
+                totals = fleet.Totals()
+                totals.record(0, result)
+                report = totals.report()
+                self.assertEqual(report["io_causes"], {reason: 1})
+                self.assertEqual(report["failures"], {"transport_or_io": 1})
+                self.assertNotIn("private", json.dumps(report))
+                self.assertNotIn(KEYS[0].decode(), json.dumps(report))
