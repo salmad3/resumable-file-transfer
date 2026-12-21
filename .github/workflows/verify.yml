@@ -1,0 +1,40 @@
+name: Verify
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      GOTOOLCHAIN: go1.27.4
+      RUSTUP_TOOLCHAIN: 1.99.1
+      NGINX_STREAM_MODULE: /usr/lib/nginx/modules/ngx_stream_module.so
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libssl-dev pkg-config nginx libnginx-mod-stream
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy,rustfmt
+          rustc --version
+          go version
+      - name: Run the port suites, race detector and fault controls
+        run: make verify SANITIZERS=address,undefined
+      - name: Send real client requests through a temporary TLS listener
+        run: make edge
+      - name: Check isolation across a thousand tenants
+        run: make bench BENCH_ARGS="--tenants 1000 --headers 100 --rounds 1"
