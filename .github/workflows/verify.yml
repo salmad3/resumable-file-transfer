@@ -72,5 +72,7 @@ jobs:
           else
             make verify-ha HA_ARGS="--tls --seconds 15 --rate 50"
           fi
+      - name: Check fencing decisions, restore a backup and verify tenant workflows
+        run: make verify-recovery
       - name: Check interrupted commits under sanitizers and the race detector
         run: make instrument-ha SANITIZERS=address,undefined

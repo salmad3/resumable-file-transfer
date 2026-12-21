@@ -135,3 +135,10 @@ instrument-ha: | build
 		$(CRYPTO) $(shell $(PKG_CONFIG) --cflags --libs libpq) -o build/c-ha-sanitize
 	cd go && go build -mod=readonly -race -tags postgres -o ../build/go-ha-race .
 	$(PYTHON) -B tests/postgres_contract.py build/c-ha-sanitize build/go-ha-race
+
+.PHONY: verify-recovery
+verify-recovery: ha
+	$(PYTHON) -B -m unittest discover -s cluster -v
+	$(PYTHON) -B bench/fleet_tests.py
+	$(PYTHON) -B cluster/restore.py
+	$(PYTHON) -B bench/fleet.py local --tenants 50 --seconds 10 --rate 5
