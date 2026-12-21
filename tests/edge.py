@@ -19,12 +19,17 @@ from client import Client, ServerError  # noqa: E402
 
 
 @contextmanager
-def proxy(base, backend):
+def proxy(base, backend, *, unix=False):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     conf = (ROOT / "deploy/nginx.conf").read_text()
     conf = conf.replace(":9443 ssl", f":{port} ssl").replace(":9100;", f":{backend};")
+    if unix:
+        # A guest's reverse tunnel can connect directly to a local stream
+        # socket, without consuming a Mac source port per TLS handshake.
+        path = base / "tls.sock"
+        conf = conf.replace(f"listen 127.0.0.1:{port} ssl;", f"listen unix:{path} ssl;")
     module = os.environ.get("NGINX_STREAM_MODULE")
     if module:
         conf = f"load_module {module};\n" + conf
@@ -63,13 +68,18 @@ def proxy(base, backend):
             if proc.poll() is not None:
                 raise RuntimeError("NGINX exited before serving")
             try:
+                if unix:
+                    with socket.socket(socket.AF_UNIX) as sock:
+                        sock.settimeout(1)
+                        sock.connect(str(path))
+                        break
                 with socket.create_connection(("127.0.0.1", port), timeout=1):
                     break
-            except ConnectionRefusedError:
+            except (ConnectionRefusedError, FileNotFoundError):
                 time.sleep(0.02)
         else:
             raise TimeoutError("TLS listener did not start")
-        yield port
+        yield path if unix else port
     finally:
         proc.terminate()
         try:
@@ -118,6 +128,7 @@ def main():
                     raise AssertionError("untrusted TLS certificate accepted")
                 exercise(base, client, other)
                 check_lost_reply(base, s, client, alice)
+            check_tunnel_ingress(s.port, alice)
         log = (base / "logs/traffic.log").read_text()
         if "status=200" not in log or any(
             k.read_text().strip() in log for k in (alice, bob)
@@ -126,6 +137,28 @@ def main():
         print(
             f"{SERVER.name}: TLS, enrollment and tenant checks passed (including a lost reply)"
         )
+
+
+def check_tunnel_ingress(backend, key):
+    """Exercise the TLS endpoint used by guest SSH forwarding."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        base = Path(tmp)
+        with (
+            proxy(base, backend, unix=True) as path,
+            socket.socket(socket.AF_UNIX) as raw,
+        ):
+            tls = ssl.create_default_context(cafile=str(base / "server.crt"))
+            tls.minimum_version = ssl.TLSVersion.TLSv1_3
+            raw.settimeout(3)
+            raw.connect(str(path))
+            with tls.wrap_socket(raw, server_hostname="127.0.0.1") as stream:
+                stream.sendall(
+                    key.read_bytes().strip()
+                    + b" STAT aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"
+                )
+                with stream.makefile("rb") as source:
+                    if source.read(64) != b"ERR MISSING\n":
+                        raise AssertionError("wrong reply over tunnel listener")
 
 
 def check_lost_reply(base, server, client, key):
