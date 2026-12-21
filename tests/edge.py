@@ -1,0 +1,148 @@
+"""Send real protocol traffic through an isolated NGINX stream TLS listener."""
+
+import os
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
+from support import SERVER, Server  # noqa: E402
+
+from client import Client, ServerError  # noqa: E402
+
+
+@contextmanager
+def proxy(base, backend):
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    conf = (ROOT / "deploy/nginx.conf").read_text()
+    conf = conf.replace(":9443 ssl", f":{port} ssl").replace(":9100;", f":{backend};")
+    module = os.environ.get("NGINX_STREAM_MODULE")
+    if module:
+        conf = f"load_module {module};\n" + conf
+    (base / "nginx.conf").write_text(conf)
+    (base / "logs").mkdir()
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:prime256v1",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+            "-keyout",
+            "server.key",
+            "-out",
+            "server.crt",
+        ],
+        cwd=base,
+        check=True,
+        stderr=subprocess.DEVNULL,
+    )
+    proc = subprocess.Popen(
+        ["nginx", "-p", str(base) + "/", "-c", "nginx.conf"], cwd=base
+    )
+    try:
+        for _ in range(100):
+            if proc.poll() is not None:
+                raise RuntimeError("NGINX exited before serving")
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=1):
+                    break
+            except ConnectionRefusedError:
+                time.sleep(0.02)
+        else:
+            raise TimeoutError("TLS listener did not start")
+        yield port
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+
+
+def main():
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as temp:
+        base = Path(temp)
+        lab = base / "lab"
+        subprocess.run(
+            [
+                sys.executable,
+                ROOT / "tools/provision.py",
+                lab,
+                "alpha/alice",
+                "beta/bob",
+            ],
+            check=True,
+        )
+        alice = lab / "keys/alpha/alice.key"
+        bob = lab / "keys/beta/bob.key"
+        with Server() as s:
+            s.stop()
+            s.manifest = lab / "accounts"
+            s.start()
+            with proxy(base, s.port) as port:
+                ca = base / "server.crt"
+                client = Client(port=port, ca=ca, token_file=alice)
+                other = Client(port=port, ca=ca, token_file=bob)
+                try:
+                    with socket.create_connection(
+                        ("127.0.0.1", port), timeout=3
+                    ) as raw:
+                        ssl.create_default_context().wrap_socket(
+                            raw, server_hostname="127.0.0.1"
+                        )
+                except ssl.SSLCertVerificationError:
+                    pass
+                else:
+                    raise AssertionError("untrusted TLS certificate accepted")
+                exercise(base, client, other)
+        log = (base / "logs/traffic.log").read_text()
+        if "status=200" not in log or any(
+            k.read_text().strip() in log for k in (alice, bob)
+        ):
+            raise AssertionError("traffic log missing or contains credentials")
+        print(f"{SERVER.name}: TLS, enrollment and tenant checks passed")
+
+
+def expect_missing(query):
+    try:
+        query()
+    except ServerError as exc:
+        if exc.code == "MISSING":
+            return
+        raise
+    raise AssertionError("second tenant could access the first tenant's data")
+
+
+def exercise(base, client, other):
+    source, dest = base / "payload", base / "copy"
+    source.write_bytes(os.urandom((1 << 20) + 257))
+    uploaded = client.put(source)
+    expect_missing(lambda: other.stat(uploaded.sha256))
+    client.get(uploaded.sha256, dest)
+    if source.read_bytes() != dest.read_bytes():
+        raise AssertionError("TLS readback differs from source")
+
+
+if __name__ == "__main__":
+    main()

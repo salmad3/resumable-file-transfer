@@ -59,3 +59,34 @@ test-rust: rust
 	cd rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
 	cd rust && cargo test --locked
 	SERVER=build/rust-server $(TEST)
+
+.PHONY: ports compare edge bench verify mutations
+ports: c go rust
+test: test-go test-rust
+
+compare: ports
+	$(PYTHON) -B tests/compare.py
+
+mutations:
+	$(PYTHON) -B tests/mutations.py
+
+edge: ports
+	@set -e; for lang in c go rust; do \
+		SERVER=build/$$lang-server $(PYTHON) -B tests/edge.py; \
+	done
+
+BENCH_ARGS ?=
+bench: ports
+	@set -e; for lang in c go rust; do \
+		SERVER=build/$$lang-server $(PYTHON) -B bench/scale.py $(BENCH_ARGS); \
+	done
+
+verify: test compare mutations sanitize race
+
+.PHONY: disk-faults sync-study
+verify: disk-faults
+disk-faults:
+	$(PYTHON) -B tests/disk_faults.py
+
+sync-study:
+	$(PYTHON) -B bench/sync.py

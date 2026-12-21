@@ -1,0 +1,131 @@
+"""Compare three independent servers, then switch writers on one disk root."""
+
+import hashlib
+import random
+import subprocess
+from contextlib import ExitStack
+from itertools import permutations
+from pathlib import Path
+
+from support import NEIGHBOR, OTHER, TOKEN, Server
+
+BUILD = Path(__file__).resolve().parents[1] / "build"
+BINARIES = [BUILD / f"{lang}-server" for lang in ("c", "go", "rust")]
+MIB = 1 << 20
+
+
+def check(condition, message):
+    if not condition:
+        raise AssertionError(message)
+
+
+def compare_stream():
+    rng = random.Random(8532)
+    cases = [rng.randbytes(size) for size in (0, 1, 255, 256, 257, 4097, 16397)]
+    with ExitStack() as stack:
+        servers = [stack.enter_context(Server(limit=4, binary=exe)) for exe in BINARIES]
+        for i in range(1500):
+            data = rng.choice(cases)
+            key = hashlib.sha256(data).hexdigest()
+            owner = rng.choice([TOKEN, OTHER, NEIGHBOR])
+            start = rng.choice([0, len(data) // 2, len(data)])
+            body = b""
+            op = rng.randrange(8)
+            if op < 3:
+                end = rng.choice([len(data) // 2, len(data)])
+                body = data[start:end]
+                if op == 0:
+                    body = bytes(x ^ 1 for x in body)
+                command = f"PUT {key} {len(data)} {start} {len(body)}"
+            elif op == 3:
+                command = f"ABORT {key}"
+            elif op == 4:
+                command = f"STAT {key}"
+            elif op < 7:
+                command = f"GET {key} {start} {rng.choice([1, 257, MIB])}"
+            else:
+                invalid = rng.choice(["01", "-0", "+0", "0.0", "18446744073709551616"])
+                command = f"GET {key} {invalid} 1"
+            replies = [server.request(command, body, owner) for server in servers]
+            check(len(set(replies)) == 1, f"trial {i}, response mismatch for {command}")
+            if op == 7:
+                check(replies[0] == b"ERR BAD\n", "numeric grammar drift")
+            if i in (499, 999):
+                for server in servers:
+                    server.restart()
+        print("1,500 responses agreed across C, Go and Rust, including two restarts")
+
+
+def switch_writers():
+    payload = bytes(range(256)) + b"\x00"
+    key = hashlib.sha256(payload).hexdigest()
+    for first, second, third in permutations(BINARIES):
+        with Server(binary=first, limit=1) as s:
+            check(
+                s.request(f"PUT {key} 257 0 256", payload[:256]) == b"OK PART 256\n",
+                "prefix",
+            )
+            cmd = [second, "0", s.manifest, s.root, "1"]
+            rival = subprocess.run(cmd, timeout=4, capture_output=True, check=False)
+            check(
+                rival.returncode > 0 and b"READY" not in rival.stdout,
+                "root lock not shared",
+            )
+            s.stop(crash=True)
+            s.binary = second
+            s.start()
+            check(s.request(f"STAT {key}") == b"OK PART 256\n", "restart offset")
+            check(
+                s.request(f"PUT {key} 257 256 1", payload[256:]) == b"OK DONE 257\n",
+                "suffix",
+            )
+            s.stop(crash=True)
+            s.binary = third
+            s.start()
+            check(
+                s.request(f"GET {key} 0 512") == b"OK DATA 257 257\n" + payload,
+                "readback",
+            )
+            check(
+                s.request(f"STAT {key}", token=NEIGHBOR) == b"ERR MISSING\n",
+                "tenant isolation",
+            )
+        print(
+            " -> ".join(b.name for b in (first, second, third)),
+            "preserved all 257 bytes",
+        )
+
+
+def at_limit():
+    # Keep the reference payload independent of the server's buffer boundaries.
+    def chunk(index):
+        return bytes([index]) * MIB
+
+    h = hashlib.sha256()
+    for i in range(64):
+        h.update(chunk(i))
+    key = h.hexdigest()
+    for binary in BINARIES:
+        with Server(binary=binary) as s:
+            for i in range(64):
+                expected = (
+                    f"OK {'DONE' if i == 63 else 'PART'} {(i + 1) * MIB}\n".encode()
+                )
+                check(
+                    s.request(f"PUT {key} {64 * MIB} {i * MIB} {MIB}", chunk(i))
+                    == expected,
+                    "append",
+                )
+            for i in reversed(range(64)):
+                header = f"OK DATA {64 * MIB} {MIB}\n".encode()
+                check(
+                    s.request(f"GET {key} {i * MIB} {MIB}") == header + chunk(i),
+                    "readback",
+                )
+            print(binary.name, "verified 64 MiB at the object limit")
+
+
+if __name__ == "__main__":
+    compare_stream()
+    switch_writers()
+    at_limit()
