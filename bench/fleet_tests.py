@@ -248,6 +248,30 @@ class Scheduling(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at most 128"):
             self.backlog(258)
 
+    def test_collection_time_counts_toward_the_deadline(self):
+        options = SimpleNamespace(rate=2, seconds=1, workers=1, proxy_metrics=None)
+        clock = Clock()
+        job = Mock()
+
+        def done():
+            clock.now += 50_000_001
+            return True
+
+        job.done.side_effect = done
+        job.result.return_value = ("ok", [("step", 1)], 0, 3, 1)
+        with (
+            patch("fleet.time", clock),
+            patch("fleet.ThreadPoolExecutor") as pool,
+            patch("fleet.prepare_workers"),
+        ):
+            pool.return_value.__enter__.return_value.submit.return_value = job
+            report = fleet.measure(options, None, KEYS)
+        self.assertFalse(report["passed"])
+        miss = report["first_miss"]["scheduler_late"]
+        self.assertEqual(miss["wake_lag_ns"], 0)
+        self.assertEqual(miss["collection_ns"], 50_000_001)
+        self.assertEqual(miss["late_ns"], 50_000_001)
+
     def test_missing_or_extra_routes_fail(self):
         self.assertTrue(self.trial({"c": 2, "go": 2, "rust": 2})["passed"])
         for counts in ({"c": 0, "go": 3, "rust": 3}, {"c": 3, "go": 2, "rust": 2}):
@@ -260,7 +284,11 @@ class Scheduling(unittest.TestCase):
         self.assertEqual(report["failures"], {"scheduler_late": 1})
         self.assertEqual(report["arrival_delay_samples"], 2)
         self.assertEqual(report["arrival_delay_ms"]["max"], 51)
-        self.assertEqual(report["first_miss"]["scheduler_late"]["index"], 1)
+        miss = report["first_miss"]["scheduler_late"]
+        self.assertEqual(miss["index"], 1)
+        self.assertEqual(miss["wake_lag_ns"], 51_000_000)
+        self.assertEqual(miss["collection_ns"], 0)
+        self.assertEqual(report["wake_lag_ms"]["max"], 51)
         self.assertEqual(report["intervals"][0]["dropped"], 1)
 
     def test_rejections_and_unknown_outcomes_are_distinct(self):

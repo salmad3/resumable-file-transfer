@@ -89,11 +89,20 @@ can use CPUs 0, 1 and 2. The scheduler takes CPU 2. Workers and the
 checkpoint writer use CPUs 0 and 1. The client reads back the masks
 at startup and again at drain. A missing thread or a changed mask
 fails the run. The report records the final masks in `dispatch_affinity`.
+The client reports Python’s thread switch interval in `thread_switch_ms`
+and leaves it unchanged.
 
 Compare `arrival_delay_ms` with `dispatch_ms`. The first measures how late
 the scheduler was when it decided whether to admit a workflow. The
 second measures how long an admitted workflow waited from its scheduled
 time until a worker started. A full queue can reject an on-time arrival.
+
+For each slot, `wake_lag_ms` measures the delay before the scheduler
+checks completed work. It includes any overrun from the previous slot.
+Then `collection_ms` covers the scan and accounting up to the admission
+decision. Both contribute to the 50 ms limit. For the first miss, the
+report gives both durations in nanoseconds. Use these paired values
+when diagnosing an individual miss. Percentiles cannot be added.
 
 ## Interpret a run
 

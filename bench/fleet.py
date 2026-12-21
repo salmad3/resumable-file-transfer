@@ -534,6 +534,8 @@ def run_schedule(options, worker, total, intervals, progress, scheduler):
     offered = options.rate * options.seconds
     keys = worker.keys
     arrivals = array("Q")
+    wakeups = array("Q")
+    collection = array("Q")
     misses = {}
 
     def collect(future):
@@ -571,12 +573,18 @@ def run_schedule(options, worker, total, intervals, progress, scheduler):
                     reason = "queue_full"
                 else:
                     pending[pool.submit(worker.run, i, due)] = i
+                # Both timestamps already participate in the scheduler.
+                # Reuse them without moving the admission decision.
                 arrivals.append(lag)
+                wakeups.append(-delay)
+                collection.append(lag + delay)
                 if reason:
                     if reason not in misses:
                         misses[reason] = {
                             "index": i,
                             "late_ns": lag,
+                            "wake_lag_ns": wakeups[-1],
+                            "collection_ns": collection[-1],
                             "pending": len(pending),
                         }
                     total.outcomes[reason] += 1
@@ -627,6 +635,9 @@ def run_schedule(options, worker, total, intervals, progress, scheduler):
         first_miss=misses,
         arrival_delay_ms=distribution(arrivals),
         arrival_delay_samples=len(arrivals),
+        wake_lag_ms=distribution(wakeups),
+        collection_ms=distribution(collection),
+        thread_switch_ms=round(1000 * sys.getswitchinterval(), 6),
         attempted_commands_per_second=round(report["commands"] / duration, 3),
         verified_per_second=round(report["ok"] / duration, 3),
         verified_bytes_per_second=round(total.units / duration, 3),

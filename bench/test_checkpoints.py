@@ -161,6 +161,7 @@ class CheckpointTests(unittest.TestCase):
         verified = set()
         caller = get_native_id()
         sampled = []
+        interval = sys.getswitchinterval()
 
         def pin(pid, cpus):
             self.assertEqual(pid, 0)
@@ -188,6 +189,8 @@ class CheckpointTests(unittest.TestCase):
             report = self.trial([exporter(0, 0, 0), exporter(2, 2, 2)], side_effect=run)
         self.assertTrue(report["passed"])
         self.assertCountEqual(sampled, masks)
+        self.assertEqual(sys.getswitchinterval(), interval)
+        self.assertAlmostEqual(report["thread_switch_ms"], interval * 1000, places=6)
         self.assertEqual(masks.pop(caller), {0, 1, 2})
         self.assertTrue(all(mask == {0, 1} for mask in masks.values()))
         self.assertEqual(report["dispatch_affinity"]["worker_count"], 16)
