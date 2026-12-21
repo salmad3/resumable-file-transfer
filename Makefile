@@ -137,8 +137,15 @@ instrument-ha: | build
 	$(PYTHON) -B tests/postgres_contract.py build/c-ha-sanitize build/go-ha-race
 
 .PHONY: verify-recovery
-verify-recovery: ha
+verify-recovery: ha verify-ingress verify-site
 	$(PYTHON) -B -m unittest discover -s cluster -v
 	$(PYTHON) -B bench/fleet_tests.py
 	$(PYTHON) -B cluster/restore.py
 	$(PYTHON) -B bench/fleet.py local --tenants 50 --seconds 10 --rate 5
+
+.PHONY: verify-ingress verify-site
+verify-ingress: ha
+	$(PYTHON) -B cluster/ingress.py
+
+verify-site: ha
+	$(PYTHON) -B cluster/site_recovery.py
