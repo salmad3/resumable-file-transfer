@@ -1,0 +1,10 @@
+/build/
+/rust/target/
+__pycache__/
+*.pyc
+*.key
+*.pem
+.env
+.DS_Store
+
+/.ruff_cache/

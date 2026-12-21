@@ -1,0 +1,37 @@
+CC ?= cc
+PKG_CONFIG ?= pkg-config
+CPPFLAGS += -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -D_DARWIN_C_SOURCE
+CFLAGS ?= -O2 -g
+STRICT = -std=c17 -Wall -Wextra -Wpedantic -Werror -pthread
+CRYPTO = $(shell $(PKG_CONFIG) --cflags --libs libcrypto)
+SOURCES = $(wildcard c/*.c)
+HEADERS = $(wildcard c/*.h)
+PYTHON ?= python3
+TEST = $(PYTHON) -B -m unittest discover -s tests -v
+SANITIZERS ?= undefined
+.PHONY: all clean c test test-c sanitize
+all: c
+c: build/c-server
+
+build:
+	mkdir -p $@
+
+build/c-server: $(SOURCES) $(HEADERS) Makefile | build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(STRICT) $(SOURCES) $(LDFLAGS) $(CRYPTO) -o $@
+
+build/sanitize: $(SOURCES) $(HEADERS) Makefile FORCE | build
+	$(CC) $(CPPFLAGS) $(STRICT) -O1 -g -fno-omit-frame-pointer -fsanitize=$(SANITIZERS) \
+		-fno-sanitize-recover=all $(SOURCES) $(LDFLAGS) $(CRYPTO) -o $@
+
+.PHONY: FORCE
+FORCE:
+
+test: test-c
+test-c: c
+	SERVER=build/c-server $(TEST)
+
+sanitize: build/sanitize
+	SERVER=build/sanitize $(TEST)
+
+clean:
+	rm -rf build
