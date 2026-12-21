@@ -6,9 +6,17 @@ from ports import BACKENDS, ports
 
 
 def main():
-    args = ports(argparse.ArgumentParser(description=__doc__), proxy=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--local-stream",
+        action="store_true",
+        help="use one HAProxy thread and a private local NGINX handoff for the lab",
+    )
+    args = ports(parser, proxy=True)
+    threads = "\n    nbthread 1" if args.local_stream else ""
+    handoff = "\n    bind unix@stream.sock mode 600" if args.local_stream else ""
     print(f"""global
-    maxconn 4096
+    maxconn 4096{threads}
 
 defaults
     mode tcp
@@ -19,7 +27,7 @@ defaults
     timeout server 7s
 
 listen file_transfer
-    bind 127.0.0.1:{args.listen}
+    bind 127.0.0.1:{args.listen}{handoff}
     balance roundrobin
     option httpchk
     http-check connect port {args.metrics}

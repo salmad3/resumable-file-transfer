@@ -24,7 +24,12 @@ def proxy(base, backend, *, unix=False):
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     conf = (ROOT / "deploy/nginx.conf").read_text()
-    conf = conf.replace(":9443 ssl", f":{port} ssl").replace(":9100;", f":{backend};")
+    upstream = (
+        f"unix:{backend}" if isinstance(backend, Path) else f"127.0.0.1:{backend}"
+    )
+    conf = conf.replace(":9443 ssl", f":{port} ssl").replace(
+        "127.0.0.1:9100;", f"{upstream};"
+    )
     if unix:
         # A guest's reverse tunnel can connect directly to a local stream
         # socket, without consuming a Mac source port per TLS handshake.

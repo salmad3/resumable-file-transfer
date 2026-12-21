@@ -98,7 +98,7 @@ class Stack:
     def healthy(self, lang):
         return scrape(self.metrics, "/ready/" + lang)[0] == 200
 
-    def start_routing(self):
+    def start_routing(self, *, local_stream=False):
         flags = ["--metrics", str(self.metrics)]
         for name in LANGUAGES:
             flags.extend(["--" + name, str(self.ports[name])])
@@ -114,12 +114,15 @@ class Stack:
         ready(self.monitor, self.metrics)
         wait_for(lambda: all(map(self.healthy, LANGUAGES)), "database readiness probes")
         config = self.lab.base / "proxy.cfg"
+        # Keep the controller's TCP port even when NGINX uses a Unix socket.
+        self.stream = self.lab.base / "stream.sock" if local_stream else self.front
         config.write_bytes(
             subprocess.check_output(
                 [
                     sys.executable,
                     "-B",
                     ROOT / "ops/proxy.py",
+                    *(["--local-stream"] if local_stream else []),
                     *flags,
                     "--listen",
                     str(self.front),
@@ -128,7 +131,9 @@ class Stack:
                 ]
             )
         )
-        self.proxy = self.spawn("haproxy", "-db", "-f", config)
+        self.proxy = self.spawn(
+            "haproxy", "-db", "-C", self.lab.base, "-f", config.resolve()
+        )
         wait_for(self.all_routed, "HAProxy health checks")
 
     def routed(self, expected):
