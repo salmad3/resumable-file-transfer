@@ -73,6 +73,11 @@ acknowledged write. The [operations guide](ops/README.md) covers HAProxy
 routing, replay lag and alerts. The [traffic driver](bench/sustain.md)
 measures latency from each scheduled arrival.
 
+A failed upload can still commit. The [network drill](docs/hosts.md)
+cuts replication while a write is in flight and checks which bytes
+survive. The [restore drill](docs/restore.md) recovers a partial upload
+and finishes it across C, Go and Rust.
+
 ## Verify the implementations
 
 ```sh

@@ -1,0 +1,441 @@
+{
+  "faults": {
+    "confirmed_before_cut": 3,
+    "cut_to_verified_read_ms": 18304.97,
+    "decision": {
+      "candidate_lsn": "0/3015230",
+      "decision": "promoted",
+      "elapsed_ms": 6087.53,
+      "event": "ready",
+      "failures": 3,
+      "fence_ms": 8.85,
+      "promote_ms": 740.73,
+      "promoted_timeline": 2,
+      "source_timeline": 1,
+      "witness_lsn": "0/3015230"
+    },
+    "events": [
+      "armed",
+      "corroborated",
+      "corroborated",
+      "corroborated",
+      "fence_requested",
+      "fenced",
+      "promotion_requested",
+      "promoted",
+      "ready"
+    ],
+    "inflight_writes_lost_with_writer": 3,
+    "isolation": {
+      "a->b": 7,
+      "a->c": 9,
+      "a->client": 2,
+      "b->a": 15,
+      "c->a": 3,
+      "client->a": 208
+    },
+    "observer_cut": {
+      "a->c": 17
+    },
+    "replication_cut": {
+      "a->b": 11,
+      "b->a": 14
+    },
+    "uncertain_writes_found_after_heal": 3,
+    "uncertain_writes_found_after_isolation": 0
+  },
+  "final_free_mib": {
+    "b": 10970,
+    "c": 11625,
+    "client": 12852
+  },
+  "guests": 4,
+  "initial_free_mib": {
+    "a": 14063,
+    "b": 14063,
+    "c": 14063,
+    "client": 14063
+  },
+  "population": {
+    "publications": 12000,
+    "restored_bytes": 943934400,
+    "restored_digests": 12000,
+    "tenants": 10000
+  },
+  "postgres": "17.12 (Debian 17.12-0+deb13u1)",
+  "restore": {
+    "archive": "client",
+    "backup_and_verify_ms": 17492,
+    "copy_limit_mib_s": 64,
+    "database_bytes_before_backup": 1051924147,
+    "offline_quarantine": true,
+    "recovered_before_quarantine": {
+      "publications": 12000,
+      "tenants": 10000
+    },
+    "refused_without_standby": [
+      "c",
+      "go",
+      "rust"
+    ],
+    "restore_and_check_ms": 18954,
+    "restored_timeline": 3,
+    "source": "b",
+    "source_timeline": 2,
+    "standby": "b",
+    "verified": [
+      "published",
+      "resumed_upload",
+      "tenant_isolation",
+      "cutoff",
+      "standby"
+    ],
+    "writer": "c"
+  },
+  "workload": {
+    "attempted_commands_per_second": 321.934,
+    "client_cpu_seconds": 66.848542,
+    "commands": 96600,
+    "dispatch_ms": {
+      "max": 105.531,
+      "p50": 0.133,
+      "p95": 0.829,
+      "p99": 2.72
+    },
+    "dropped": 0,
+    "elapsed_seconds": 300.06132,
+    "failed_steps": {},
+    "failures": {},
+    "intervals": [
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 3.812,
+          "p50": 0.132,
+          "p95": 0.885,
+          "p99": 1.785
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 0,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 134.117,
+          "p50": 23.202,
+          "p95": 58.948,
+          "p99": 104.234
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 5.508,
+          "p50": 0.13,
+          "p95": 0.882,
+          "p99": 3.305
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 30,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 410.46,
+          "p50": 22.915,
+          "p95": 59.428,
+          "p99": 118.784
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 105.531,
+          "p50": 0.137,
+          "p95": 0.988,
+          "p99": 3.778
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 60,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 555.516,
+          "p50": 24.128,
+          "p95": 70.909,
+          "p99": 307.086
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 4.503,
+          "p50": 0.133,
+          "p95": 0.786,
+          "p99": 1.824
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 90,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 144.284,
+          "p50": 22.987,
+          "p95": 59.529,
+          "p99": 102.185
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 6.621,
+          "p50": 0.134,
+          "p95": 0.891,
+          "p99": 3.399
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 120,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 372.169,
+          "p50": 25.411,
+          "p95": 79.499,
+          "p99": 185.108
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 4.412,
+          "p50": 0.134,
+          "p95": 0.781,
+          "p99": 1.642
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 150,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 175.15,
+          "p50": 24.684,
+          "p95": 63.513,
+          "p99": 109.66
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 8.928,
+          "p50": 0.138,
+          "p95": 0.986,
+          "p99": 3.273
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 180,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 231.621,
+          "p50": 25.531,
+          "p95": 97.026,
+          "p99": 146.468
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 4.831,
+          "p50": 0.133,
+          "p95": 0.896,
+          "p99": 2.656
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 210,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 217.831,
+          "p50": 23.086,
+          "p95": 60.612,
+          "p99": 112.38
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 4.595,
+          "p50": 0.132,
+          "p95": 0.761,
+          "p99": 1.554
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 240,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 156.853,
+          "p50": 25.071,
+          "p95": 59.888,
+          "p99": 101.492
+        }
+      },
+      {
+        "commands": 9660,
+        "dispatch_ms": {
+          "max": 3.632,
+          "p50": 0.131,
+          "p95": 0.769,
+          "p99": 1.324
+        },
+        "dropped": 0,
+        "failed_steps": {},
+        "failures": {},
+        "ok": 1200,
+        "scheduled": 1200,
+        "start_second": 270,
+        "tenant_successes": 1200,
+        "verified_bytes": 94393440,
+        "workflow_ms": {
+          "max": 143.273,
+          "p50": 23.321,
+          "p95": 59.419,
+          "p99": 102.242
+        }
+      }
+    ],
+    "ok": 12000,
+    "passed": true,
+    "rate_per_second": 40,
+    "routed_sessions": {
+      "c": 32200,
+      "go": 32200,
+      "rust": 32200
+    },
+    "run_id": "61ebc43ddb0787a2aaf1dfcd",
+    "scheduled": 12000,
+    "scheduled_seconds": 300,
+    "service": "transfer",
+    "steps": {
+      "download": {
+        "commands": 12600,
+        "latency_ms": {
+          "max": 433.381,
+          "p50": 2.998,
+          "p95": 12.016,
+          "p99": 17.515
+        }
+      },
+      "foreign_abort": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 170.46,
+          "p50": 2.696,
+          "p95": 4.239,
+          "p99": 8.819
+        }
+      },
+      "foreign_read": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 120.351,
+          "p50": 2.701,
+          "p95": 4.498,
+          "p99": 8.242
+        }
+      },
+      "isolation": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 123.155,
+          "p50": 2.72,
+          "p95": 5.231,
+          "p99": 9.392
+        }
+      },
+      "publish": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 492.869,
+          "p50": 3.121,
+          "p95": 18.248,
+          "p99": 61.465
+        }
+      },
+      "resume": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 78.364,
+          "p50": 2.669,
+          "p95": 4.765,
+          "p99": 9.59
+        }
+      },
+      "stage": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 431.7,
+          "p50": 3.361,
+          "p95": 8.208,
+          "p99": 46.993
+        }
+      },
+      "unpublished": {
+        "commands": 12000,
+        "latency_ms": {
+          "max": 169.364,
+          "p50": 2.749,
+          "p95": 4.654,
+          "p99": 9.577
+        }
+      }
+    },
+    "tenant_successes": 10000,
+    "tenants": 10000,
+    "transport": "TLS 1.3",
+    "verified_bytes": 943934400,
+    "verified_bytes_per_second": 3145804.996,
+    "verified_per_second": 39.992,
+    "workers": 16,
+    "workflow_ms": {
+      "max": 555.516,
+      "p50": 24.067,
+      "p95": 63.508,
+      "p99": 119.193
+    }
+  }
+}

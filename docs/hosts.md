@@ -1,0 +1,164 @@
+# Lose the writer during a commit
+
+A client can get the same `ERR IO` in two different cases. If the link
+heals, the original writer can finish replicating the change. If the
+writer is fenced first, its replacement may never see that change.
+The [drill](../cluster/partition.py) holds requests from C, Go and Rust
+inside PostgreSQL and checks the outcome on the surviving writer.
+
+## What runs where
+
+| Host | Before the cut | After promotion | After restore |
+| --- | --- | --- | --- |
+| A | Writer | Powered off | Powered off |
+| B | Synchronous standby | Writer | Fresh standby |
+| C | Cascading standby | Synchronous standby | Restored writer |
+| Client | Writer connection | TLS traffic generator | Backup source |
+| Mac | Controller, NGINX, HAProxy, monitor and three servers | Same | Same |
+
+Each Linux guest boots a separate kernel with a private writable disk,
+two virtual CPUs and 768 MiB of memory. The four disks share a read-only
+template and one physical storage device. The Mac runs the
+[Ethernet switch](../cluster/guests.py) and owns the QEMU processes.
+Each run checks the four boot IDs, pins fresh SSH host keys and binds the
+[controller](fencing.md) to the original processes. Guest management uses
+loopback forwards outside the network under test.
+
+The benchmark client opens a TCP connection per command. An SSH reverse
+forward carries the TLS stream to a Unix socket on NGINX. NGINX routes
+over TCP to HAProxy and the native servers. Their private PostgreSQL
+socket tunnels to the client guest, which connects to the writer over
+the test network. PostgreSQL uses SCRAM on that isolated network. Keep
+this network private. The guest database links do not encrypt traffic.
+
+## Build the guest image
+
+Use an Apple silicon Mac with the [cluster build tools](cluster.md),
+OpenSSH, `hdiutil`, `qemu-img` and `qemu-system-aarch64` with HVF and user
+networking. The trial used QEMU 8.0.2. Each guest has a 16 GiB
+virtual disk. The builder checks for 6 GiB free on the template volume.
+The drill checks for 16 GiB free under `/tmp` and 8 GiB inside each guest.
+These checks do not reserve space. Monitor disk use during the run.
+Run the commands from the repository root and keep the images in a
+private directory outside the checkout.
+
+```sh
+lab="$HOME/shard-lab"
+umask 077
+mkdir -p "$lab"
+```
+
+Obtain the ARM64 generic cloud image from
+[Debian 13](https://cloud.debian.org/images/cloud/trixie/latest/) and the
+[Debian ARM64 UEFI firmware](https://packages.debian.org/trixie/qemu-efi-aarch64).
+Verify both files against Debian's release metadata. Put the image and the
+firmware package in the directory above as `debian.qcow2` and
+`edk2.deb`. Only the preparation guest needs outbound package access.
+
+```sh
+bsdtar -xOf "$lab/edk2.deb" data.tar.xz |
+  bsdtar -xOf - ./usr/share/qemu-efi-aarch64/QEMU_EFI.fd > "$lab/efi.fd"
+python3 -B cluster/image.py --debian "$lab/debian.qcow2" \
+  --firmware "$lab/efi.fd" --output "$lab/template.qcow2"
+```
+
+The [builder](../cluster/image.py) installs PostgreSQL 17 inside the
+guest, drops the default cluster, clears host keys and shuts down before
+flattening the image. Reuse that template for subsequent runs. Updating
+the Debian image or package index can change the installed patch version.
+
+## Run the drill
+
+```sh
+make ha
+python3 -B cluster/partition.py --image "$lab/template.qcow2" \
+  --firmware "$lab/efi.fd" > "$lab/smoke.json"
+python3 -B cluster/partition.py --image "$lab/template.qcow2" \
+  --firmware "$lab/efi.fd" --tenants 10000 --seconds 300 --rate 40 \
+  > "$lab/trial.json"
+```
+
+Check the exit status before reading a result. The default run uses
+40 tenants and six seconds of traffic. The longer run uses the same
+fault sequence. Keep credentials, disks and console logs out of version
+control. The controller discards the guests on exit and prints the
+decision journals to standard error if a drill raises an exception.
+
+1. Block one request per server on its tenant lock. Drop traffic between A and B
+   before releasing the locks. Check that the same three database sessions
+   wait for synchronous replication. Expect three failed replies and closed
+   routes. A still answers C, so the controller must leave A running.
+   Heal the link and find all three changes.
+2. Drop replies from A to C. B still receives WAL. A read through the
+   proxy must work and the controller must refuse promotion.
+3. Block three fresh requests, cut replication and isolate A during the
+   commit wait. Check both directions to every peer while A is still
+   running. The controller confirms power-off before promotion. Verify
+   earlier acknowledged writes on B, check the interrupted writes and
+   issue new writes through all three servers. None of the three requests
+   still waiting for replication should appear on B.
+4. Run the [tenant workload](fleet.md) after routing recovers. Check
+   TLS replies, deadlines and the session count at every backend. The
+   measured interval excludes the fault and recovery phases.
+5. [Back up B](restore.md#recover-across-guests) to the client guest,
+   close the routes and stop B and C. Recover into a new directory on C,
+   check the inventory offline and seed a fresh synchronous copy on B.
+
+Check the published object and resume the partial upload after promotion.
+After a restore, the [audit](../cluster/population.py) assembles each
+file on the standby in page order and hashes the bytes. It regenerates the
+expected payload from the run ID and arrival index, then compares tenant,
+length, publication state and digest for every scheduled upload. A restore
+can bring back an upload aborted after the backup. Confirm the client's
+intent before resuming it.
+
+## Measured on one Mac
+
+The [recorded run](../bench/guests.json) used an Apple M3 Max with
+36 GB of memory, macOS 27.3, PostgreSQL 17.12 on Debian 13, NGINX 1.27.4
+and HAProxy 3.2.29. After promotion, the client scheduled 40 starts per
+second for five minutes across 10,000 tenants with 16 workers.
+Each upload includes a full download.
+
+| Observation | Result |
+| --- | ---: |
+| Verified uploads | 12,000 of 12,000 |
+| Timed TLS sessions | 96,600 |
+| Sessions per backend | 32,200 |
+| Upload latency, p50 / p99 | 24.1 / 119.2 ms |
+| Writer isolation to verified read | 18.30 s |
+| Backup and verification | 17.49 s |
+| Restore and service checks | 18.95 s |
+
+Every download matched its original SHA-256 digest. After recovery, the
+new standby returned the expected digest and size for all 12,000 files,
+covering 943,934,400 bytes.
+
+All three interrupted writes appeared after the replication link healed.
+All three were absent after the separate cut that led to promotion. The
+replacement retained every acknowledged test write. These observations
+cover one injected fault sequence. Measure recovery on your own network
+before setting an objective.
+
+## Interpret the result
+
+`cut_to_verified_read_ms` runs from the replication cut through the first
+verified proxy read. It includes the deliberate isolation checks and the
+controller's sampling window. `decision.elapsed_ms` starts when the
+controller begins observing the full cut. `restore_and_check_ms` starts
+after both databases stop and ends after service checks on the fresh
+pair. It includes the offline inventory check. The final audit of the new
+standby runs separately.
+
+Run one cluster at a time. Two earlier attempts to run both services
+on one Mac failed. With TCP forwarding into NGINX, the host ran out of
+source ports. Moving that hop to a Unix socket avoided the port errors.
+A later simultaneous run with larger guests lost backend readiness under
+host pressure. Neither run yielded a complete workload report. Check host
+memory, proxy counters and client errors together when diagnosing a stall.
+
+The single Mac shares CPU, storage, networking and power across all four
+guests. The drill leaves physical host loss, regional failure, redundant
+ingress, remote backup retention and independent control hosts untested.
+Run the same client profile against a dedicated staging deployment before
+setting throughput or recovery objectives.

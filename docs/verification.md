@@ -43,6 +43,11 @@ sanitizer build and the Go race detector. CI enables both address and
 undefined behavior checks. The login warning fixture requires PostgreSQL
 17 or later. The other interruption tests also run on PostgreSQL 16.
 
+Run `make verify-recovery` for controller decisions, packet forwarding,
+[backup restoration](restore.md) and a short [TLS workload](fleet.md).
+CI runs these checks on Ubuntu. The [four-guest drill](hosts.md) runs
+separately on Apple silicon and needs a prepared Debian image.
+
 ## Choose a check
 
 | Command | What it exercises |
@@ -83,7 +88,7 @@ The [transport suite](../tests/test_transport.py) sends a byte every
 quarter second to check that a slow client cannot extend its deadline.
 
 A paused server or an overloaded client can affect timing on a shared
-host. The runs leave service levels and recovery after host failure
+host. The runs leave service levels and recovery after physical host failure
 unverified.
 
 ## Storage checks

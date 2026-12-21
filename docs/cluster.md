@@ -5,6 +5,10 @@ for the same tenant. They authenticate against identical local manifests
 and share a PostgreSQL writer. The wire protocol stays the same. Start
 with an empty database. There is no automatic import from standalone mode.
 
+The local test below exercises database processes on one machine. The
+[four-guest drill](hosts.md) cuts network links, [fences the old writer](fencing.md)
+and [restores a backup](restore.md) after running the [tenant workload](fleet.md).
+
 ## Try a writer failure
 
 Use the [build toolchain](verification.md) with libpq headers, `promtool`,
@@ -188,7 +192,7 @@ capacity. Cap the service login to preserve operator access during
 a replay stall. Bound connection admission at the edge. Size remaining
 headroom from observed demand, including pending commits.
 
-The lab can fence a process on its own host. A deployment needs an external
-writer manager, independent failure domains and redundant ingress. Test
-partitions, storage loss and restore time on that deployment. A loopback
-result cannot establish those recovery times.
+The automated fence can stop only a QEMU guest that this controller
+started. Use a writer manager with authority over the actual hosts and
+redundant ingress in a deployment. Rehearse storage loss and partitions
+across independent failure domains and time the recovery there.
