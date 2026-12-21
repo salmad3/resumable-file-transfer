@@ -19,7 +19,61 @@ def check(condition, message):
         raise AssertionError(message)
 
 
+def expected(store, command, body):
+    """Predict this generator's cases from bytes in memory, with no disk state."""
+    op, key, *args = command.split()
+    if any(not n.isdecimal() or str(int(n)) != n for n in args):
+        return b"ERR BAD\n"
+    numbers = list(map(int, args))
+    staged, published = store
+    if op == "PUT":
+        total, offset, count = numbers
+        if count != len(body) or offset + count > total or (total and not count):
+            return b"ERR BAD\n"
+        if key in published:
+            return b"ERR EXISTS\n"
+        prefix = staged.get(key, b"")
+        if offset != len(prefix):
+            return b"ERR OFFSET\n"
+        if key not in staged and len(staged) + len(published) == 4:
+            return b"ERR FULL\n"
+        content = prefix + body
+        if len(content) < total:
+            staged[key] = content
+            return f"OK PART {len(content)}\n".encode()
+        staged.pop(key, None)
+        if hashlib.sha256(content).hexdigest() != key:
+            return b"ERR DIGEST\n"
+        published[key] = content
+        return f"OK DONE {total}\n".encode()
+    if op == "GET":
+        offset, length = numbers
+        if offset > 64 * MIB or length > MIB:
+            return b"ERR BAD\n"
+        if key not in published:
+            return b"ERR MISSING\n"
+        data = published[key]
+        if offset > len(data):
+            return b"ERR OFFSET\n"
+        part = data[offset : offset + length]
+        return f"OK DATA {len(data)} {len(part)}\n".encode() + part
+    if op == "STAT":
+        if key in published:
+            return f"OK DONE {len(published[key])}\n".encode()
+        if key in staged:
+            return f"OK PART {len(staged[key])}\n".encode()
+    elif op == "ABORT":
+        if key in published:
+            return b"ERR EXISTS\n"
+        if staged.pop(key, None) is not None:
+            return b"OK\n"
+    else:
+        raise AssertionError("unmodeled command")
+    return b"ERR MISSING\n"
+
+
 def compare_stream():
+    models = {False: ({}, {}), True: ({}, {})}
     rng = random.Random(8532)
     cases = [rng.randbytes(size) for size in (0, 1, 255, 256, 257, 4097, 16397)]
     with ExitStack() as stack:
@@ -47,13 +101,19 @@ def compare_stream():
                 invalid = rng.choice(["01", "-0", "+0", "0.0", "18446744073709551616"])
                 command = f"GET {key} {invalid} 1"
             replies = [server.request(command, body, owner) for server in servers]
-            check(len(set(replies)) == 1, f"trial {i}, response mismatch for {command}")
+            prediction = expected(models[owner == NEIGHBOR], command, body)
+            check(
+                all(reply == prediction for reply in replies),
+                f"trial {i}, model mismatch for {command}",
+            )
             if op == 7:
                 check(replies[0] == b"ERR BAD\n", "numeric grammar drift")
             if i in (499, 999):
                 for server in servers:
                     server.restart()
-        print("1,500 responses agreed across C, Go and Rust, including two restarts")
+        print(
+            "1,500 responses matched the byte model across C, Go and Rust, including two restarts"
+        )
 
 
 def switch_writers():
