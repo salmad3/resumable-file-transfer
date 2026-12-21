@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,8 @@ from guest_restore import run as recover  # noqa: E402
 from guests import Fabric, Guest, require_space  # noqa: E402
 from hosts import Hosts, Node  # noqa: E402
 from lab import ENV, wait_for  # noqa: E402
+from observations import complete, observe, reverse  # noqa: E402
+from paired import Pair  # noqa: E402
 from scenario import SCHEMA, Scenario  # noqa: E402
 from stack import LANGUAGES, ROOT, Stack, ports, stop  # noqa: E402
 
@@ -49,7 +52,10 @@ class Route:
 
     def __call__(self, writer):
         self.close()
-        args = self.gateway.ssh(
+        # Preserve the client-to-A link for the initial partition. After
+        # promotion the load generator must not be the database gateway.
+        gateway = self.gateway if writer.name == "a" else writer
+        args = gateway.ssh(
             "-N",
             "-o",
             "ExitOnForwardFailure=yes",
@@ -168,7 +174,13 @@ def cut_in_flight(app, state, hosts, lan, *, isolate=False):
                 lock.kill()
 
 
-def faults(base, app, state, hosts, vms, lan, route):
+def disconnected(pair):
+    src, dst = pair
+    result = src.run(f"rc=0; pg_isready -q -h {dst.ip} -p 5432 -t 1 || rc=$?; echo $rc")
+    assert result == "2"
+
+
+def faults(base, app, state, hosts, vms, lan, route, *, power_loss=False):
     a, b, c, client = vms
     report = {}
     receipts = []
@@ -211,30 +223,38 @@ def faults(base, app, state, hosts, vms, lan, route):
     lan.partition()
     wait_for(hosts.writer_healthy, "observer path did not heal")
     plan = arm()
-    progress("isolating the live writer")
-    inflight, started = cut_in_flight(app, state, hosts, lan, isolate=True)
-    assert hosts.a.query("SELECT pg_is_in_recovery()") == "f"
-    wait_for(lambda: app.routed([]), "isolated writer remained routable")
-    uncertain = interrupts(app, state, 3)
-    assert hosts.a.query("SELECT pg_is_in_recovery()") == "f"
-    assert not hosts.writer_healthy()
-    assert not a.off()
+    if power_loss:
+        progress("stopping the writer guest immediately after a successful write")
+        # This receipt comes after the controller's last WAL barrier.
+        # Kill the guest before asking either replica about this write.
+        assert not a.off() and not lan.counters()
+        ack = mutation(app, state, ("c", 15))
+        assert ack.startswith(b"OK ")
+        started = time.monotonic()
+        a.kill()
+        assert a.off() and a.proc.returncode == -signal.SIGKILL
+        assert not lan.counters()
+        receipts.append(("c", 15, ack))
+        report["writer_exit_before_decision"] = True
+        wait_for(lambda: app.routed([]), "dead writer remained routable")
+        assert not hosts.writer_healthy()
+    else:
+        progress("isolating the live writer")
+        inflight, started = cut_in_flight(app, state, hosts, lan, isolate=True)
+        assert hosts.a.query("SELECT pg_is_in_recovery()") == "f"
+        wait_for(lambda: app.routed([]), "isolated writer remained routable")
+        uncertain = interrupts(app, state, 3)
+        assert hosts.a.query("SELECT pg_is_in_recovery()") == "f"
+        assert not hosts.writer_healthy()
+        assert not a.off()
 
-    # C is normally only a client of A. Probe both directions explicitly.
-    def disconnected(pair):
-        src, dst = pair
-        result = src.run(
-            f"rc=0; pg_isready -q -h {dst.ip} -p 5432 -t 1 || rc=$?; echo $rc"
-        )
-        assert result == "2"
-
-    links = [(x, y) for n in (b, c, client) for x, y in ((a, n), (n, a))]
-    with ThreadPoolExecutor(6) as pool:
-        list(pool.map(disconnected, links))
-    report["isolation"] = lan.counters()
-    for peer in ("b", "c", "client"):
-        assert report["isolation"].get(f"{peer}->a", 0) > 0
-        assert report["isolation"].get(f"a->{peer}", 0) > 0
+        links = [(x, y) for n in (b, c, client) for x, y in ((a, n), (n, a))]
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(disconnected, links))
+        report["isolation"] = lan.counters()
+        for peer in ("b", "c", "client"):
+            assert report["isolation"].get(f"{peer}->a", 0) > 0
+            assert report["isolation"].get(f"a->{peer}", 0) > 0
     report["decision"] = watch(
         hosts, plan, base / "decision.jsonl", interval=0.5, timeout=60
     )
@@ -244,16 +264,18 @@ def faults(base, app, state, hosts, vms, lan, route):
     wait_for(app.all_routed, "promoted writer failed health checks", 40)
     state.check("proxy")
     report["cut_to_verified_read_ms"] = round((time.monotonic() - started) * 1000, 2)
-    report["uncertain_writes_found_after_isolation"] = sum(
-        state.reconcile(lang, app.writers[i % 3], i, None) for lang, i in uncertain
-    )
     for lang in LANGUAGES:
         state.check(lang)
-    assert report["uncertain_writes_found_after_isolation"] == 0
-    report["inflight_writes_lost_with_writer"] = sum(
-        not state.reconcile(lang, app.writers[i % 3], i, None) for lang, i in inflight
-    )
-    assert report["inflight_writes_lost_with_writer"] == 3
+    if not power_loss:
+        report["uncertain_writes_found_after_isolation"] = sum(
+            state.reconcile(lang, app.writers[i % 3], i, None) for lang, i in uncertain
+        )
+        assert report["uncertain_writes_found_after_isolation"] == 0
+        report["inflight_writes_lost_with_writer"] = sum(
+            not state.reconcile(lang, app.writers[i % 3], i, None)
+            for lang, i in inflight
+        )
+        assert report["inflight_writes_lost_with_writer"] == 3
     for lang, index, ack in receipts:
         assert state.reconcile(lang, app.writers[index % 3], index, ack)
     report["confirmed_before_cut"] = len(receipts)
@@ -262,7 +284,21 @@ def faults(base, app, state, hosts, vms, lan, route):
         ack = mutation(app, state, (lang, i))
         assert ack.startswith(b"OK ")
         assert state.reconcile("proxy", app.writers[i % 3], i, ack)
+    report["cut_to_verified_writes_ms"] = round((time.monotonic() - started) * 1000, 2)
     assert hosts.ready(plan) and a.off()
+    # The fourth guest still holds the load generator. Demonstrate that
+    # losing its data network no longer cuts the new writer off from the apps.
+    lan.partition(("client", "b"), ("b", "client"))
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(disconnected, ((b, client), (client, b))))
+        report["gateway_cut"] = lan.counters()
+        for direction in ("client->b", "b->client"):
+            assert report["gateway_cut"].get(direction, 0) > 0
+        state.check("proxy")
+        assert app.all_routed() and a.off()
+    finally:
+        lan.partition()
     report["events"] = [
         json.loads(line)["event"]
         for line in (base / "decision.jsonl").read_text().splitlines()
@@ -280,10 +316,11 @@ def faults(base, app, state, hosts, vms, lan, route):
     return report
 
 
-def workload(options, guest, app, private):
+def workload(options, guest, app, private, writer):
     progress("starting the TLS workload from a fourth guest")
     base = app.lab.base
-    with proxy(base, app.front, unix=True) as ingress:
+    with ExitStack() as resources:
+        ingress = resources.enter_context(proxy(base, app.front, unix=True))
         guest.run("mkdir -m 700 bench")
         for file in ["fleet", "fleet_profile", "sustain", "traffic", "workload"]:
             script = ROOT / "bench" / (file + ".py")
@@ -292,31 +329,55 @@ def workload(options, guest, app, private):
             "umask 077; cat > accounts", (private / "accounts").read_text(), timeout=30
         )
         guest.run("cat > server.crt", (base / "server.crt").read_text())
-        args = guest.ssh(
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-R",
-            f"127.0.0.1:9443:{ingress}",
-            "-R",
-            f"127.0.0.1:9111:127.0.0.1:{app.traffic}",
-        )
-        command = (
-            "python3 -B bench/fleet.py run --host 127.0.0.1 --port 9443 --ca-file server.crt --accounts accounts "
-            f"--proxy-metrics 9111 --rate {options.rate} --seconds {options.seconds} --workers {options.workers}"
-        )
-        result = subprocess.run(
-            [*args, command],
-            check=False,
-            text=True,
-            stdout=subprocess.PIPE,
-            timeout=options.seconds + 90,
-        )
+        resources.enter_context(reverse(guest, 9443, ingress))
+        resources.enter_context(reverse(guest, 9111, f"127.0.0.1:{app.traffic}"))
+        if options.screen:
+            return options.pair.screen(
+                options, lambda step: measure(step, guest, writer, app)
+            )
+        if options.pair:
+            return options.pair.concurrent(
+                options, lambda step: measure(step, guest, writer, app)
+            )
+        report, _ = measure(options, guest, writer, app)
+        return report
+
+
+def measure(options, guest, writer, app):
+    command = (
+        f"timeout -k 5 {options.seconds + 60} python3 -B bench/fleet.py run "
+        "--host 127.0.0.1 --port 9443 --ca-file server.crt --accounts accounts "
+        f"--proxy-metrics 9111 --rate {options.rate} --seconds {options.seconds} --workers {options.workers}"
+    )
+    folder = options.evidence
+    with ExitStack() as resources:
+        log = None
+        if folder:
+            log = resources.enter_context((folder / "client.log").open("x"))
+            command += " --checkpoint-stderr"
+        with observe(folder, writer, app) as samples:
+            start = time.monotonic()
+            result = subprocess.run(
+                [*guest.ssh(), command],
+                check=False,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                timeout=options.seconds + 90,
+            )
+            end = time.monotonic()
+            if folder and result.stdout:
+                # The client can finish even when the final scrape fails.
+                with (folder / "client.json").open("x") as output:
+                    output.write(result.stdout)
         if not result.stdout:
             result.check_returncode()
         report = json.loads(result.stdout)
-        if result.returncode:
+        if samples:
+            report["observations"] = samples
+        if result.returncode or (folder and not complete(samples, options.seconds)):
             report["passed"] = False
-        return report
+        return report, (start, end)
 
 
 def available_mib(guests):
@@ -383,11 +444,14 @@ def exercise(options, base, cleanup):
         "guests": len(vms),
         "initial_free_mib": initial,
         "postgres": hosts.a.query("SHOW server_version"),
-        "faults": faults(base, app, state, hosts, vms, lan, route),
+        "faults": faults(
+            base, app, state, hosts, vms, lan, route, power_loss=options.power_loss
+        ),
     }
     roster = population.prepare(app, private / "accounts")
-    report["workload"] = workload(options, client, app, private)
-    if not report["workload"]["passed"]:
+    report["workload"] = workload(options, client, app, private, hosts.b)
+    lan.counters()
+    if options.screen or not report["workload"]["passed"]:
         return report
     report["population"] = population.inventory(hosts.b, report["workload"], roster)
     assert a.off() and app.all_routed()
@@ -416,7 +480,31 @@ def main():
     parser.add_argument("--rate", type=int, default=8)
     parser.add_argument("--seconds", type=int, default=6)
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument(
+        "--evidence", type=Path, help="new directory for client and server observations"
+    )
+    parser.add_argument(
+        "--pair",
+        type=Path,
+        help="fresh private directory shared with the other service",
+    )
+    parser.add_argument(
+        "--screen", action="store_true", help="paired rate comparison without backup"
+    )
+    parser.add_argument(
+        "--power-loss",
+        action="store_true",
+        help="kill the writer guest after an acknowledgment instead of isolating it",
+    )
     options = parser.parse_args()
+    if options.screen and (
+        not options.pair or options.tenants != 50 or options.seconds != 10
+    ):
+        parser.error("use --screen with --pair, --tenants 50 and --seconds 10")
+    if options.pair and options.seconds < 10:
+        parser.error("use at least 10 seconds for paired trials")
+    if options.pair and options.evidence:
+        parser.error("--pair already collects evidence")
     if not (
         2 <= options.tenants <= 65000
         and 1 <= options.seconds <= 1800
@@ -436,16 +524,35 @@ def main():
         > 2**30
     ):
         parser.error("use at most 1 GiB of scheduled payload on these guest disks")
+    if options.pair:
+        if (
+            options.pair.stat().st_mode & 0o077
+            or options.pair.stat().st_uid != os.getuid()
+        ):
+            parser.error("use a private pair directory owned by the current user")
+        options.pair = Pair(options.pair, SCHEMA)
+        options.evidence = options.pair.local
+    elif options.evidence:
+        options.evidence.mkdir(mode=0o700)
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as cleanup:
         try:
             report = exercise(options, Path(tmp), cleanup)
+            if options.pair:
+                options.pair.finish(report)
         except BaseException:
+            if options.pair:
+                (options.pair.local / "failed").touch()
             for journal in sorted(Path(tmp).glob("*.jsonl")):
                 progress(journal.name)
                 progress(journal.read_text())
             raise
+    if options.evidence:
+        with (options.evidence / "result.json").open("x") as output:
+            json.dump(report, output, sort_keys=True)
     print(json.dumps(report, sort_keys=True))
-    return int(not report["workload"]["passed"])
+    return int(
+        not report["workload"]["passed"] or not report.get("pair_completed", True)
+    )
 
 
 if __name__ == "__main__":

@@ -117,7 +117,7 @@ def run(hosts, app, route, vault, workload, roster):
     primary.run(
         'cd "$PGDATA"; test ! -e standby.signal; : > postgresql.auto.conf; touch recovery.signal'
     )
-    primary.start(hosts.c, restored=True, downstream=peer)
+    primary.start(restored=True, downstream=peer)
     # Inspect the recovered data with only the local administrative socket.
     # Do not expose a service port until quarantine and key rotation finish.
     timeline = check_primary(primary, receipt, "", peer.name)
@@ -133,7 +133,7 @@ def run(hosts, app, route, vault, workload, roster):
     assert check_primary(primary, receipt, primary.ip, peer.name) == timeline
     route(primary.guest)
     refused = check_refusal(app, checks)
-    peer.start(hosts.c, source=primary, password=password)
+    peer.start(source=primary, password=password)
     wait_for(lambda: primary.synchronous(peer), "new standby did not synchronize", 40)
     assert peer.query("SELECT pg_is_in_recovery()") == "t"
     assert (

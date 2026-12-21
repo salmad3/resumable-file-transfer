@@ -46,9 +46,7 @@ class Node:
     def query(self, sql):
         return self.run("psql -XAtqw -v ON_ERROR_STOP=1", sql + "\n")
 
-    def start(
-        self, client, *, source=None, password=None, downstream=None, restored=False
-    ):
+    def start(self, *, source=None, password=None, downstream=None, restored=False):
         config = f"""
 listen_addresses = '{self.ip}'
 unix_socket_directories = '{self.data}'
@@ -68,9 +66,11 @@ log_parameter_max_length_on_error = 0
 """
         hba = "local postgres postgres peer\n"
         if downstream:
+            # Match Route: the client forwards to A. Each replacement
+            # receives connections from its own local SSH server only.
+            gateway = "10.91.0.14" if self.name == "a" else self.ip
             hba += (
-                f"host postgres service {client.ip}/32 scram-sha-256\n"
-                "host postgres service 10.91.0.14/32 scram-sha-256\n"
+                f"host postgres service {gateway}/32 scram-sha-256\n"
                 f"host replication repl_{downstream.name} {downstream.ip}/32 scram-sha-256\n"
             )
         if self.name == "b" and self.data == DATA:
@@ -144,7 +144,7 @@ class Hosts:
 
     def setup(self):
         b_pass, c_pass = secrets.token_hex(24), secrets.token_hex(24)
-        self.a.start(self.c, downstream=self.b)
+        self.a.start(downstream=self.b)
         self.a.query(SCHEMA_FILE.read_text())
         self.a.query(f"""
             INSERT INTO {SCHEMA}.policy(max_entries) VALUES ({LIMIT});
@@ -154,9 +154,9 @@ class Hosts:
             CREATE ROLE repl_c REPLICATION LOGIN PASSWORD '{c_pass}';
             CREATE ROLE repl_vault REPLICATION LOGIN PASSWORD '{self.vault_password}';
         """)
-        self.b.start(self.c, source=self.a, password=b_pass, downstream=self.c)
+        self.b.start(source=self.a, password=b_pass, downstream=self.c)
         wait_for(lambda: self.a.synchronous(self.b), "B did not synchronize with A")
-        self.c.start(self.c, source=self.b, password=c_pass)
+        self.c.start(source=self.b, password=c_pass)
         wait_for(lambda: self.replica(self.c.id).streaming, "C did not connect to B")
 
     def writer_healthy(self):
