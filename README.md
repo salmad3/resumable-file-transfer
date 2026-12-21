@@ -78,6 +78,11 @@ cuts replication while a write is in flight and checks which bytes
 survive. The [restore drill](docs/restore.md) recovers a partial upload
 and finishes it across C, Go and Rust.
 
+If an ingress fails mid-upload, the [client](docs/client-failover.md)
+can check the offset through a second route. If the whole site fails,
+[recovery from archived WAL](docs/site-recovery.md) can bring back an
+aborted upload. The drill checks the client's receipt before resuming.
+
 ## Verify the implementations
 
 ```sh

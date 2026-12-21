@@ -5,6 +5,10 @@ publish and read back a new object while other tenants upload files. Each
 command opens a fresh TLS 1.3 connection. HAProxy can route the next part
 of an upload to a different server.
 
+Use [client checkpoints](checkpoints.md) to retain progress through a
+failed metrics scrape or a broken tunnel. The [paired trial](concurrent.md)
+compares this workload with the companion service active and idle.
+
 After sending the first part, the client checks that a reader cannot fetch
 it and a neighboring tenant cannot abort it. The client verifies the
 saved offset with `STAT`, sends the rest, then checks that the neighbor

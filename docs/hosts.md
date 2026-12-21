@@ -26,10 +26,12 @@ loopback forwards outside the network under test.
 
 The benchmark client opens a TCP connection per command. An SSH reverse
 forward carries the TLS stream to a Unix socket on NGINX. NGINX routes
-over TCP to HAProxy and the native servers. Their private PostgreSQL
-socket tunnels to the client guest, which connects to the writer over
-the test network. PostgreSQL uses SCRAM on that isolated network. Keep
-this network private. The guest database links do not encrypt traffic.
+over TCP to HAProxy and the native servers. The initial PostgreSQL
+tunnel runs through the client guest to A. After promotion, a dedicated
+SSH connection terminates on B itself. Its replacement targets C after
+the restore. Client traffic, counters and workload control each have a
+separate SSH connection. PostgreSQL uses SCRAM. Keep the test network
+private because the replication links carry unencrypted traffic.
 
 ## Build the guest image
 
@@ -91,12 +93,16 @@ decision journals to standard error if a drill raises an exception.
    Heal the link and find all three changes.
 2. Drop replies from A to C. B still receives WAL. A read through the
    proxy must work and the controller must refuse promotion.
-3. Block three fresh requests, cut replication and isolate A during the
+3. By default, block three fresh requests, cut replication and isolate A during the
    commit wait. Check both directions to every peer while A is still
    running. The controller confirms power-off before promotion. Verify
    earlier acknowledged writes on B, check the interrupted writes and
    issue new writes through all three servers. None of the three requests
    still waiting for replication should appear on B.
+   With A still off, cut the data network between the client guest
+   and B in both directions. Verify the dropped frames and read through
+   the proxy before restoring the link.
+
 4. Run the [tenant workload](fleet.md) after routing recovers. Check
    TLS replies, deadlines and the session count at every backend. The
    measured interval excludes the fault and recovery phases.
@@ -112,7 +118,43 @@ length, publication state and digest for every scheduled upload. A restore
 can bring back an upload aborted after the backup. Confirm the client's
 intent before resuming it.
 
-## Measured on one Mac
+## Stop the writer without warning
+
+Use a fresh run to compare a guest crash with a live writer that lost
+its network. The first two fault checks stay the same. For the final
+cut, `--power-loss` kills A's QEMU process without a preceding network
+partition. The client receives one more successful write reply just
+before the guest stops.
+
+```sh
+python3 -B cluster/partition.py --image "$lab/template.qcow2" \
+  --firmware "$lab/efi.fd" --power-loss --evidence "$lab/abrupt"
+```
+
+The last write follows the controller's replication checkpoint. The
+controller checks the exit signal before running the usual fencing
+decision. It must still confirm the original process is off, verify
+the candidate and witness, promote B and wait for C to apply writes
+synchronously. Check `writer_exit_before_decision` and all four receipts
+in `confirmed_before_cut`. The recovery timers start just before the
+kill. Here `fence_ms` covers confirmation of an earlier exit. The drill
+never restarts A from its old disk. This cut checks an acknowledged\nwrite. Use the default partition to interrupt writes during commit.
+
+In the [paired guest crash](../bench/concurrent.json), the controller
+verified a read after 11.63 seconds and writes through C, Go and Rust
+after 11.70 seconds. Both services ran on the same Mac. Each scheduled
+600 workflows across 500 tenants after recovering. Each then restored
+a backup and checked its contents.
+
+On independent machines, repeat the cut with a client outside the
+failed host. Preserve its receipts, the power controller's confirmation
+and both database timelines. Verify that a returning host cannot accept
+traffic before rebuilding it from the new writer. Repeat with one ingress
+offline, then with only the [archive](site-recovery.md) available. Time
+from the last successful reply through the first verified write via the
+surviving external route. Record any missing receipts separately.
+
+## Earlier single-service baseline
 
 The [recorded run](../bench/guests.json) used an Apple M3 Max with
 36 GB of memory, macOS 27.3, PostgreSQL 17.12 on Debian 13, NGINX 1.27.4
@@ -142,7 +184,7 @@ before setting an objective.
 
 ## Interpret the result
 
-`cut_to_verified_read_ms` runs from the replication cut through the first
+`cut_to_verified_read_ms` runs from the start of the fault through the first
 verified proxy read. It includes the deliberate isolation checks and the
 controller's sampling window. `decision.elapsed_ms` starts when the
 controller begins observing the full cut. `restore_and_check_ms` starts
@@ -150,15 +192,13 @@ after both databases stop and ends after service checks on the fresh
 pair. It includes the offline inventory check. The final audit of the new
 standby runs separately.
 
-Run one cluster at a time. Two earlier attempts to run both services
-on one Mac failed. With TCP forwarding into NGINX, the host ran out of
-source ports. Moving that hop to a Unix socket avoided the port errors.
-A later simultaneous run with larger guests lost backend readiness under
-host pressure. Neither run yielded a complete workload report. Check host
-memory, proxy counters and client errors together when diagnosing a stall.
+For a single run, pass `--evidence "$lab/sample"` with a fresh output
+directory. To run both workloads on the same Mac, follow the
+[paired comparison](concurrent.md). Its separate client, proxy and
+database records help distinguish lost routing from replication delays.
 
-The single Mac shares CPU, storage, networking and power across all four
-guests. The drill leaves physical host loss, regional failure, redundant
-ingress, remote backup retention and independent control hosts untested.
-Run the same client profile against a dedicated staging deployment before
-setting throughput or recovery objectives.
+Each guest shares the Mac's hardware and power supply. The
+[ingress test](client-failover.md) and [archive rehearsal](site-recovery.md)
+use separate processes on the same machine. Before relying on these
+procedures, test independent machines, storage and power, external
+routing, and the authority to fence a returning writer.
