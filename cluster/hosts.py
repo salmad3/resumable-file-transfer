@@ -3,6 +3,7 @@
 import re
 import secrets
 import shlex
+import subprocess
 from ipaddress import IPv4Address
 
 from fence import Plan, Refused, Replica, _position
@@ -13,6 +14,30 @@ from stack import LIMIT
 
 DATA = "/var/lib/postgresql/drill"
 BIN = "/usr/lib/postgresql/17/bin"
+
+
+def backup_failure(stderr):
+    # Expose only a bounded diagnosis. SSH arguments and arbitrary stderr
+    # may include private paths or connection details.
+    text = (stderr or "").lower()
+    for reason in (
+        "no space left on device",
+        "permission denied",
+        "timeout expired",
+        "connection timed out",
+        "connection refused",
+        "no route to host",
+        "authentication failed",
+        "requested wal segment",
+        "could not read",
+        "checksum verification failed",
+        "input/output error",
+        "connection reset",
+        "server closed the connection",
+    ):
+        if reason in text:
+            return reason
+    return "unclassified error"
 
 
 class Node:
@@ -129,12 +154,20 @@ log_parameter_max_length_on_error = 0
                 'set -C; cat > "$PGDATA.pass"',
                 f"{source.ip}:5432:replication:{role}:{password}\n",
             )
-            self.run(
-                'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
-                f'pg_basebackup {wal}-h {source.ip} -U {role} -w -D "$PGDATA" -X stream -c fast; '
-                'touch "$PGDATA/standby.signal"',
-                timeout=300,
-            )
+            try:
+                self.run(
+                    'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
+                    f'pg_basebackup {wal}-h {source.ip} -U {role} -w -D "$PGDATA" -X stream -c fast; '
+                    'touch "$PGDATA/standby.signal"',
+                    timeout=300,
+                )
+            except subprocess.TimeoutExpired:
+                raise RuntimeError(f"replica {self.name} seed timed out") from None
+            except subprocess.CalledProcessError as error:
+                cause = backup_failure(error.stderr)
+                raise RuntimeError(
+                    f"replica {self.name} seed failed ({cause})"
+                ) from None
             config += (
                 f"primary_conninfo = 'host={source.ip} port=5432 user={role} "
                 f"application_name={self.name} passfile={self.data}.pass connect_timeout=2'\n"

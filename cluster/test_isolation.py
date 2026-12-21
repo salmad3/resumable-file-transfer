@@ -1,10 +1,11 @@
 """Verify storage and dispatch evidence without starting a VM."""
 
+import subprocess
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from hosts import DATA, Node
+from hosts import DATA, Node, backup_failure
 from partition import exercise, isolated, storage_deltas, storage_snapshot
 
 
@@ -21,6 +22,30 @@ def node(name="b", data=DATA):
 
 
 class Isolation(unittest.TestCase):
+    def test_backup_diagnostic_does_not_echo_credentials(self):
+        self.assertEqual(
+            backup_failure("Connection refused: private"), "connection refused"
+        )
+        self.assertEqual(backup_failure("private"), "unclassified error")
+        self.assertEqual(backup_failure(None), "unclassified error")
+
+    def test_seed_errors_hide_guest_connection_details(self):
+        replica = node("c")
+        replica.guest.wal_buffers = "8MB"
+        for failure, message in (
+            (subprocess.TimeoutExpired(["sensitive"], 300), "replica c seed timed out"),
+            (
+                subprocess.CalledProcessError(
+                    1, ["sensitive"], stderr="Connection refused: sensitive"
+                ),
+                "replica c seed failed (connection refused)",
+            ),
+        ):
+            replica.run = Mock(side_effect=["", failure])
+            with self.assertRaises(RuntimeError) as error:
+                replica.start(source=node(), password="test")
+            self.assertEqual(str(error.exception), message)
+
     def test_paired_disk_budget_precedes_guest_boot(self):
         for separate, budget in [(False, 32), (True, 44)]:
             pair = Mock()
