@@ -556,6 +556,7 @@ def exercise(options, base, cleanup):
     }
     roster = population.prepare(app, private / "accounts")
     report["separate_wal"] = options.separate_wal
+    report["no_ext4_batching"] = options.no_ext4_batching
     if options.separate_wal:
         report["wal_cache"] = WAL_CACHE
     report["isolate_dispatch"] = options.isolate_dispatch
@@ -603,8 +604,10 @@ def pair_scenario(options):
     disk = "raw" if options.image.suffix == ".raw" else "qcow2"
     mode = "screen" if options.screen else "sustained"
     log = f"split-sparse-{WAL_CACHE}" if options.separate_wal else "shared"
+    if options.no_ext4_batching:
+        log += "-immediate"
     cpu = "pinned" if options.isolate_dispatch else "shared"
-    return f"guest-{fault}-{config}-{disk}-{mode}-{log}-{cpu}"
+    return f"guest-{fault}-{config}-{disk}-{mode}-{log}-{cpu}-delay{options.commit_delay_us}"
 
 
 def main():
@@ -649,7 +652,23 @@ def main():
         action="store_true",
         help="pin the guest scheduler and its workers to different virtual CPUs",
     )
+    parser.add_argument(
+        "--commit-delay-us",
+        type=int,
+        help="guest PostgreSQL group commit delay in microseconds (default 4000)",
+    )
+    parser.add_argument(
+        "--no-ext4-batching",
+        action="store_true",
+        help="disable the ext4 batching delay only on separate log disks",
+    )
     options = parser.parse_args()
+    if options.no_ext4_batching and not options.separate_wal:
+        parser.error("use --no-ext4-batching with --separate-wal")
+    if options.commit_delay_us is None:
+        options.commit_delay_us = 0 if options.reference else 4000
+    elif options.reference or not 0 <= options.commit_delay_us <= 100000:
+        parser.error("use --commit-delay-us between 0 and 100000 without --reference")
     if options.separate_wal and (options.reference or options.image.suffix != ".raw"):
         parser.error("use --separate-wal with a raw template and without --reference")
     if options.screen and (

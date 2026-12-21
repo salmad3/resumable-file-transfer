@@ -132,6 +132,22 @@ class WalStorage(unittest.TestCase):
         keys = ("writes", "sectors_written", "write_ms", "flushes", "flush_ms")
         self.assertEqual([stats["wal"][key] for key in keys], [5, 7, 8, 16, 17])
 
+    def test_ext4_batching_must_match_the_requested_layout(self):
+        guest = self.guest("c")
+        guest.wal_root = WAL_ROOT
+        normal = self.root + "\n" + self.wal
+        immediate = self.root + "\n" + self.wal.replace("rw", "rw,max_batch_time=0")
+        with patch.object(guest, "run", return_value=normal) as read:
+            guest.storage_stats()
+            guest.ext4_policy = "immediate"
+            with self.assertRaises(RuntimeError):
+                guest.storage_stats()
+            read.return_value = immediate
+            guest.storage_stats()
+            guest.ext4_policy = "default"
+            with self.assertRaises(RuntimeError):
+                guest.storage_stats()
+
     def test_out_of_order_volumes_fail(self):
         with self.assertRaises(ValueError):
             storage_report(self.wal + "\n" + self.root, True)
@@ -175,7 +191,7 @@ class WalStorage(unittest.TestCase):
         ):
             guest.wait()
         run.assert_called_with(
-            f"sudo -n sh -eu -s -- {guest.wal_serial} {WAL_BYTES} {WAL_ROOT}",
+            f"sudo -n sh -eu -s -- {guest.wal_serial} {WAL_BYTES} {WAL_ROOT} default",
             PREPARE_WAL,
             timeout=60,
         )

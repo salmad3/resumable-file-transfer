@@ -105,6 +105,8 @@ class Evidence(unittest.TestCase):
                     image=Path(image),
                     separate_wal=separate,
                     isolate_dispatch=isolate,
+                    commit_delay_us=delay,
+                    no_ext4_batching=immediate,
                 )
             )
             for power_loss in (False, True)
@@ -113,8 +115,10 @@ class Evidence(unittest.TestCase):
             for image in ("disk.raw", "disk.qcow2")
             for separate in (False, True)
             for isolate in (False, True)
+            for delay in (4000, 8000)
+            for immediate in (False, True)
         }
-        self.assertEqual(len(names), 64)
+        self.assertEqual(len(names), 256)
         self.assertTrue(names.isdisjoint({"ingress", "writer"}))
 
     def test_stale_marker(self):

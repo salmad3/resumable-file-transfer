@@ -89,8 +89,14 @@ class Node:
             raise RuntimeError("unexpected PostgreSQL log location")
         row = self.query("""SELECT current_setting('fsync'), current_setting('full_page_writes'),
             current_setting('wal_sync_method'), current_setting('wal_init_zero'),
-            current_setting('wal_recycle')""")
-        sync, full, method, zero, recycle = row.split("|")
+            current_setting('wal_recycle'),
+            (SELECT setting FROM pg_settings WHERE name='commit_delay'),
+            current_setting('commit_siblings')""")
+        sync, full, method, zero, recycle, delay, siblings = row.split("|")
+        if int(delay) != self.guest.commit_delay_us or int(siblings) != (
+            5 if self.guest.reference else 0
+        ):
+            raise RuntimeError("unexpected group commit settings")
         if sync != "on" or full != "on":
             raise RuntimeError("unsafe PostgreSQL storage settings")
         expected = "on" if self.initialize_segments() else "off"
@@ -101,6 +107,8 @@ class Node:
             "fsync": sync,
             "full_page_writes": full,
             "wal_sync_method": method,
+            "commit_delay_us": int(delay),
+            "commit_siblings": int(siblings),
             "wal_init_zero": zero,
             "wal_recycle": recycle,
         }
@@ -117,7 +125,7 @@ track_wal_io_timing = on
 wal_buffers = '{self.guest.wal_buffers}'
 # Share log flushes across the concurrent connections. Commit still
 # returns only after replay. The clock includes this wait.
-commit_delay = {0 if self.guest.reference else 4000}
+commit_delay = {self.guest.commit_delay_us}
 commit_siblings = {5 if self.guest.reference else 0}
 wal_keep_size = '128MB'
 hot_standby = on

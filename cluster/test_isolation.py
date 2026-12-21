@@ -16,6 +16,7 @@ def node(name="b", data=DATA):
         proc=object(),
         wal_root="/mnt/drill-wal",
         raw_disk=True,
+        commit_delay_us=8000,
         reference=False,
     )
     return Node(guest, name, data)
@@ -81,7 +82,7 @@ class Isolation(unittest.TestCase):
 
     def test_mount_and_postgres_location_must_agree(self):
         b = node()
-        b.query = Mock(return_value="on|on|fdatasync|off|off")
+        b.query = Mock(return_value="on|on|fdatasync|off|off|8000|0")
         b.run = Mock(side_effect=["/mnt/drill-wal/log", "12000", "/mnt/drill-wal/log"])
         b.guest.storage_stats = Mock(
             return_value={"root": {"disk": "vda"}, "wal": {"disk": "vdb"}}
@@ -95,10 +96,12 @@ class Isolation(unittest.TestCase):
             storage_snapshot(b, True)
         b.run.return_value = "/mnt/drill-wal/log"
         for unsafe in (
-            "off|on|fdatasync|off|off",
-            "on|off|fdatasync|off|off",
-            "on|on|fdatasync|off|on",
-            "on|on|fdatasync|on|off",
+            "on|on|fdatasync|off|off|4000|0",
+            "on|on|fdatasync|off|off|8000|1",
+            "off|on|fdatasync|off|off|8000|0",
+            "on|off|fdatasync|off|off|8000|0",
+            "on|on|fdatasync|off|on|8000|0",
+            "on|on|fdatasync|on|off|8000|0",
         ):
             b.query.return_value = unsafe
             with self.assertRaises(RuntimeError):

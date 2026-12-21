@@ -24,6 +24,11 @@ PREPARE_WAL = r"""
 serial=$1
 bytes=$2
 mountpoint=$3
+case "$4" in
+    default) extra= ;;
+    immediate) extra=,max_batch_time=0 ;;
+    *) exit 1 ;;
+esac
 udevadm settle --timeout=10
 dev=$(readlink -e "/dev/disk/by-id/virtio-$serial")
 case "$dev" in /dev/vd[a-z]) ;; *) exit 1 ;; esac
@@ -43,7 +48,7 @@ test -z "$signatures"
 
 mkdir -m 700 "$mountpoint"
 mkfs.ext4 -q -F -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 "$dev"
-mount -t ext4 -o nodev,nosuid,noexec,noatime,nodiscard "$dev" "$mountpoint"
+mount -t ext4 -o nodev,nosuid,noexec,noatime,nodiscard"$extra" "$dev" "$mountpoint"
 test "$(findmnt -nro MAJ:MIN --mountpoint "$mountpoint")" = "$(cat "$sys/dev")"
 test "$(stat -c %d "$mountpoint")" != "$(stat -c %d /)"
 chown postgres:postgres "$mountpoint"
@@ -281,6 +286,7 @@ class Guest:
         self.port = port
         self.proc = None
         self.wal_root = None
+        self.ext4_policy = "default"
         self.wal_serial = "wal" + uuid.uuid4().hex[:16]
         self.mgmt = f"52:54:00:00:01:{index:02x}"
         self.mac = f"52:54:00:00:02:{index:02x}"
@@ -359,7 +365,17 @@ class Guest:
         output = self.run(
             f"sudo -n sh -eu -s -- {self.wal_serial} {targets}", READ_STORAGE
         )
-        return storage_report(output, self.wal_root is not None)
+        report = storage_report(output, self.wal_root is not None)
+        if self.wal_root:
+            actual = [
+                flag
+                for flag in report["wal"]["options"]
+                if flag.startswith("max_batch_time=")
+            ]
+            expected = ["max_batch_time=0"] if self.ext4_policy == "immediate" else []
+            if actual != expected:
+                raise RuntimeError("unexpected ext4 batching on log device")
+        return report
 
     def boot(self, options, fabric):
         # Only the private Ethernet segment carries large replication
@@ -392,6 +408,9 @@ class Guest:
             # Keep both existing vCPUs for workers when isolating dispatch.
             self.cpus = 3 if self.name == "client" and options.isolate_dispatch else 2
             self.reference = options.reference
+            self.commit_delay_us = options.commit_delay_us
+            if options.no_ext4_batching:
+                self.ext4_policy = "immediate"
             self.wal_buffers = "-1" if options.reference else "8MB"
             args = (
                 qemu(
@@ -516,7 +535,7 @@ class Guest:
         self.boot_id = self.run("cat /proc/sys/kernel/random/boot_id")
         if self.wal_root:
             self.run(
-                f"sudo -n sh -eu -s -- {self.wal_serial} {WAL_BYTES} {WAL_ROOT}",
+                f"sudo -n sh -eu -s -- {self.wal_serial} {WAL_BYTES} {WAL_ROOT} {self.ext4_policy}",
                 PREPARE_WAL,
                 timeout=60,
             )
