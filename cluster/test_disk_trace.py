@@ -130,6 +130,35 @@ class DiskTrace(unittest.TestCase):
             )
             self.assertFalse(complete_disks(report, 1))
 
+    def test_recorder_failure_keeps_other_results_and_workload_error(self):
+        nodes = [SimpleNamespace(name=name) for name in ("b", "c")]
+        before = dict.fromkeys(("b", "c"), snapshot())
+        row = {"samples": 300, "max_gap_s": 1.0, "errors": 0}
+
+        def record(path, read, done, *, baseline):
+            baseline.wait()
+            if not done.wait(2):
+                raise TimeoutError("recorders were not stopped")
+            if path.name == "disk-b.jsonl":
+                raise OSError("disk recorder failed")
+            return row
+
+        for primary in (None, RuntimeError("workload failed")):
+            with (
+                self.subTest(primary=primary),
+                patch("disk_trace.reader"),
+                patch("disk_trace.standby_reader"),
+                patch("disk_trace.record", record),
+                self.assertRaises(RuntimeError if primary else OSError) as raised,
+            ):
+                with trace_disks(Path("."), nodes, before) as report:
+                    if primary is not None:
+                        raise primary
+            if primary is not None:
+                self.assertIs(raised.exception, primary)
+            self.assertEqual(report, {"c": row, "receiver": row})
+            self.assertFalse(complete_disks(report, 300))
+
     def test_all_three_series_must_cover_the_schedule(self):
         row = {"samples": 300, "max_gap_s": 1.0, "errors": 0}
         summary = dict.fromkeys(["b", "c", "receiver"], row)

@@ -134,13 +134,24 @@ def trace_disks(folder, nodes, before):
             )
             for name, read in readers.items()
         }
+        failure = None
         try:
             baseline.wait()
             yield summary
+        except BaseException as exc:
+            # Preserve the original failure while all recorders drain.
+            failure = exc
         finally:
             done.set()
-            for name, task in tasks.items():
+
+        for name, task in tasks.items():
+            try:
                 summary[name] = task.result()
+            except BaseException as exc:
+                if failure is None:
+                    failure = exc
+        if failure is not None:
+            raise failure
 
 
 def complete_disks(summary, seconds):
