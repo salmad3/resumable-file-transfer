@@ -98,25 +98,51 @@ class Storage(unittest.TestCase):
                 s.request(f"GET {h} 0 1", token=NEIGHBOR), b"OK DATA 14 1\nt"
             )
 
-    def test_file_size_limit_releases_failed_first_put(self):
-        server = Server(limit=1)
-        # Only the child process inherits the one-byte file-size limit.
-        # Ignoring SIGXFSZ makes the failing write report EFBIG.
-        wrapper = server.root.parent / "one-byte"
+    @staticmethod
+    def limit_writes(server, size):
+        # Only the child inherits this limit. Ignoring SIGXFSZ makes a write
+        # past the boundary fail with EFBIG instead of terminating the server.
+        wrapper = server.root.parent / "limited"
         wrapper.write_text(
             "#!/usr/bin/env python3\n"
             "import os, resource, signal, sys\n"
             "signal.signal(signal.SIGXFSZ, signal.SIG_IGN)\n"
-            "resource.setrlimit(resource.RLIMIT_FSIZE, (1, 1))\n"
+            f"resource.setrlimit(resource.RLIMIT_FSIZE, ({size}, {size}))\n"
             f"sys.argv[0] = {str(SERVER)!r}\n"
             "os.execv(sys.argv[0], sys.argv)\n"
         )
         wrapper.chmod(0o700)
         server.binary = wrapper
+
+    def test_file_size_limit_releases_failed_first_put(self):
+        server = Server(limit=1)
+        self.limit_writes(server, 1)
         with server as s:
             self.assertEqual(put(s, b"ab"), b"ERR IO\n")
             self.assertEqual(s.request(f"STAT {digest(b'ab')}"), b"ERR MISSING\n")
             self.assertEqual(put(s, b"x"), b"OK DONE 1\n")
+
+    def test_failed_append_preserves_prefix_and_quota(self):
+        data = b"correct data"
+        key = digest(data)
+        with Server(limit=1) as server:
+            self.assertEqual(put(server, data, end=3), b"OK PART 3\n")
+            server.stop()
+            # Only the first byte of this append fits. A rollback must restore
+            # the acknowledged prefix even if the caller retries after a crash.
+            self.limit_writes(server, 4)
+            server.start()
+            self.assertEqual(put(server, data, start=3), b"ERR IO\n")
+            self.assertEqual(server.request(f"STAT {key}"), b"OK PART 3\n")
+            self.assertEqual(put(server, b"new"), b"ERR FULL\n")
+            self.assertEqual(put(server, b"new", token=NEIGHBOR), b"OK DONE 3\n")
+            server.stop(crash=True)
+            server.binary = SERVER
+            server.start()
+            self.assertEqual(put(server, data, start=3), b"OK DONE 12\n")
+            self.assertEqual(
+                server.request(f"GET {key} 0 12"), b"OK DATA 12 12\n" + data
+            )
 
     def test_digest_failure_releases_slot(self):
         with Server(limit=1) as s:

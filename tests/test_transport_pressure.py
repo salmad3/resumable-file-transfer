@@ -1,9 +1,11 @@
-"""Exercise listener admission at a small descriptor limit."""
+"""Exercise admission limits and graceful shutdown with live connections."""
 
 import hashlib
 import resource
 import select
+import signal
 import socket
+import time
 import unittest
 from contextlib import ExitStack
 
@@ -15,6 +17,27 @@ PROBE = "STAT " + "a" * 64
 def receive_line(sock: socket.socket) -> bytes:
     with sock.makefile("rb") as reader:
         return reader.readline(514)
+
+
+def remaining(deadline):
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError("admitted uploads did not finish before the deadline")
+    return seconds
+
+
+def wait_for_refusal(port, deadline):
+    # A reset can come from a connection already in the accept queue.
+    # Only a refused connection proves the listener has closed.
+    while True:
+        try:
+            with socket.create_connection(("127.0.0.1", port), remaining(deadline)):
+                pass
+        except ConnectionRefusedError:
+            return
+        except ConnectionResetError:
+            pass
+        time.sleep(0.01)
 
 
 class AdmissionTests(unittest.TestCase):
@@ -53,33 +76,63 @@ class AdmissionTests(unittest.TestCase):
             self.assertEqual(s.request(PROBE), b"ERR MISSING\n")
         self.assertEqual(resource.getrlimit(resource.RLIMIT_NOFILE), original)
 
+    def reserve_uploads(self, server, stack, deadline):
+        address = ("127.0.0.1", server.port)
+        bodies = {}
+        for n in range(9):
+            sock = stack.enter_context(
+                socket.create_connection(address, remaining(deadline))
+            )
+            data = bytes([n])
+            digest = hashlib.sha256(data).hexdigest()
+            sock.sendall(f"{TOKEN} PUT {digest} 1 0 1\n".encode())
+            bodies[sock] = data
+
+        # The server may read the headers in any order. The first BUSY
+        # reply proves that all eight other requests have been admitted.
+        ready, _, _ = select.select(list(bodies), [], [], remaining(deadline))
+        self.assertEqual(len(ready), 1)
+        rejected = ready[0]
+        rejected.settimeout(remaining(deadline))
+        self.assertEqual(receive_line(rejected), b"ERR BUSY\n")
+        del bodies[rejected]
+        return bodies
+
+    def finish_uploads(self, bodies, deadline):
+        for sock, data in bodies.items():
+            sock.settimeout(remaining(deadline))
+            sock.sendall(data)
+        for sock in bodies:
+            sock.settimeout(remaining(deadline))
+            self.assertEqual(receive_line(sock), b"OK DONE 1\n")
+
     def test_blocked_bodies_consume_only_their_tenant_budget(self):
         with Server(limit=8) as s, ExitStack() as stack:
-            bodies = {}
-            for n in range(9):
-                sock = stack.enter_context(
-                    socket.create_connection(("127.0.0.1", s.port), 2)
-                )
-                data = bytes([n])
-                digest = hashlib.sha256(data).hexdigest()
-                sock.sendall(f"{TOKEN} PUT {digest} 1 0 1\n".encode())
-                bodies[sock] = data
-
-            # Let the server choose which header arrives last. The BUSY reply
-            # is the barrier proving all eight reservations are in use.
-            ready, _, _ = select.select(list(bodies), [], [], 2)
-            self.assertEqual(len(ready), 1)
-            rejected = ready[0]
-            self.assertEqual(receive_line(rejected), b"ERR BUSY\n")
-            del bodies[rejected]
+            deadline = time.monotonic() + 4
+            bodies = self.reserve_uploads(s, stack, deadline)
             self.assertEqual(s.request(PROBE, token=OTHER), b"ERR BUSY\n")
             digest = hashlib.sha256(b"x").hexdigest()
             self.assertEqual(
                 s.request(f"PUT {digest} 1 0 1", b"x", token=NEIGHBOR), b"OK DONE 1\n"
             )
-
-            for sock, data in bodies.items():
-                sock.sendall(data)
-            for sock in bodies:
-                self.assertEqual(receive_line(sock), b"OK DONE 1\n")
+            self.finish_uploads(bodies, deadline)
             self.assertEqual(s.request(PROBE), b"ERR MISSING\n")
+
+    def test_shutdown_drains_admitted_uploads(self):
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with (
+                self.subTest(signal=sig.name),
+                Server(limit=8) as s,
+                ExitStack() as stack,
+            ):
+                # Keep the entire drain inside the five-second socket budget.
+                deadline = time.monotonic() + 4
+                bodies = self.reserve_uploads(s, stack, deadline)
+                s.proc.send_signal(sig)
+                wait_for_refusal(s.port, deadline)
+                self.finish_uploads(bodies, deadline)
+                self.assertEqual(s.proc.wait(timeout=remaining(deadline)), 0)
+                for data in bodies.values():
+                    digest = hashlib.sha256(data).hexdigest()
+                    blob = s.root / "alpha" / f"{digest}.blob"
+                    self.assertEqual(blob.read_bytes(), data)
