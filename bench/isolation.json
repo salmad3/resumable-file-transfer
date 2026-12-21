@@ -1,0 +1,893 @@
+{
+  "service": "transfer",
+  "physical_hosts": 1,
+  "host": "Apple M3 Max, 36 GB",
+  "starts_per_second": 40,
+  "workers": 16,
+  "queue_limit_including_running": 32,
+  "scheduler_deadline_ms": 50,
+  "command_deadline_ms": 5000,
+  "workflow_deadline_ms": 15000,
+  "required_overlap_fraction": 0.9,
+  "tls_per_command": "1.3",
+  "five_minute_tenants": 10000,
+  "guest_postgres": "17.12",
+  "writer_loss_before_schedule": true,
+  "seconds": 300,
+  "scheduled_per_trial": 12000,
+  "runs": {
+    "isolated-1": {
+      "first_miss": {
+        "queue_full": {
+          "index": 2153,
+          "late_ns": 560317,
+          "pending": 32
+        },
+        "scheduler_late": {
+          "index": 2040,
+          "late_ns": 58359483,
+          "pending": 18
+        }
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 2,
+      "affinity": {
+        "checkpoint_writer": [
+          0
+        ],
+        "scheduler": [
+          1
+        ],
+        "worker_count": 16,
+        "workers": [
+          0
+        ]
+      },
+      "host_timer_over_50ms": 29,
+      "client_cpu_s": 176.993209,
+      "io_causes": {
+        "empty_reply": 42
+      },
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 11065,
+      "verified_tenants": 9958,
+      "failures": {
+        "queue_full": 785,
+        "scheduler_late": 108,
+        "transport_or_io": 42
+      },
+      "missed": 893,
+      "commands": 89171,
+      "routed": {
+        "c": 29710,
+        "go": 29710,
+        "rust": 29709
+      },
+      "overlap_s": 298.103882,
+      "max_arrival_delay_ms": 440.906,
+      "p95_worker_start_ms": 463.351,
+      "p95_workflow_ms": 1021.975,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 1.7213,
+      "writer_write_ms": 0.0673,
+      "writer_syncs": 34547,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 12369,
+          "flushes": 51495,
+          "sectors_written": 3636712,
+          "write_ms": 49958,
+          "writes": 88187
+        },
+        "c": {
+          "flush_ms": 11902,
+          "flushes": 57785,
+          "sectors_written": 3564048,
+          "write_ms": 48621,
+          "writes": 94921
+        }
+      },
+      "max_gap_s": 1.1494,
+      "observation_errors": 2,
+      "restore": null
+    },
+    "recycle-1": {
+      "first_miss": {
+        "queue_full": {
+          "index": 35,
+          "late_ns": 85750,
+          "pending": 32
+        }
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": true,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 83.274299,
+      "io_causes": {
+        "backend_io": 34,
+        "empty_reply": 587
+      },
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 8882,
+      "verified_tenants": 7793,
+      "failures": {
+        "queue_full": 2497,
+        "transport_or_io": 621
+      },
+      "missed": 2497,
+      "commands": 72289,
+      "routed": {
+        "c": 23905,
+        "go": 23890,
+        "rust": 23907
+      },
+      "overlap_s": 298.831315,
+      "max_arrival_delay_ms": 16.628,
+      "p95_worker_start_ms": 868.385,
+      "p95_workflow_ms": 1793.408,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 3.0673,
+      "writer_write_ms": 0.037,
+      "writer_syncs": 20111,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 56584,
+          "flushes": 20356,
+          "sectors_written": 4089752,
+          "write_ms": 171287,
+          "writes": 42992
+        },
+        "c": {
+          "flush_ms": 76232,
+          "flushes": 21818,
+          "sectors_written": 3929408,
+          "write_ms": 178689,
+          "writes": 45219
+        }
+      },
+      "max_gap_s": 1.0077,
+      "observation_errors": 35,
+      "restore": null
+    },
+    "disk-1": {
+      "first_miss": {
+        "queue_full": {
+          "index": 669,
+          "late_ns": 1033258,
+          "pending": 32
+        }
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": true,
+      "client_vcpus": 2,
+      "affinity": null,
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 87.534051,
+      "io_causes": {
+        "backend_io": 2,
+        "empty_reply": 200
+      },
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 10498,
+      "verified_tenants": 8791,
+      "failures": {
+        "queue_full": 1300,
+        "transport_or_io": 202
+      },
+      "missed": 1300,
+      "commands": 84800,
+      "routed": {
+        "c": 28179,
+        "go": 28210,
+        "rust": 28211
+      },
+      "overlap_s": 299.433214,
+      "max_arrival_delay_ms": 16.474,
+      "p95_worker_start_ms": 557.273,
+      "p95_workflow_ms": 1140.339,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 2.4662,
+      "writer_write_ms": 0.0397,
+      "writer_syncs": 24216,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 53228,
+          "flushes": 24561,
+          "sectors_written": 4921936,
+          "write_ms": 88357,
+          "writes": 51820
+        },
+        "c": {
+          "flush_ms": 75901,
+          "flushes": 26512,
+          "sectors_written": 4725120,
+          "write_ms": 129608,
+          "writes": 55001
+        }
+      },
+      "max_gap_s": 1.0094,
+      "observation_errors": 10,
+      "restore": null
+    },
+    "pinned-1": {
+      "first_miss": {
+        "queue_full": {
+          "index": 227,
+          "late_ns": 1153877,
+          "pending": 32
+        }
+      },
+      "wal_cache": "none",
+      "wal_device": "root",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 107.263421,
+      "io_causes": {},
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 10693,
+      "verified_tenants": 9015,
+      "failures": {
+        "queue_full": 1307
+      },
+      "missed": 1307,
+      "commands": 86079,
+      "routed": {
+        "c": 28698,
+        "go": 28698,
+        "rust": 28683
+      },
+      "overlap_s": 298.859344,
+      "max_arrival_delay_ms": 10.182,
+      "p95_worker_start_ms": 647.615,
+      "p95_workflow_ms": 1417.336,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 5.7647,
+      "writer_write_ms": 0.0532,
+      "writer_syncs": 22612,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 62455,
+          "flushes": 36943,
+          "sectors_written": 9406376,
+          "write_ms": 449182,
+          "writes": 101966
+        },
+        "c": {
+          "flush_ms": 63993,
+          "flushes": 42218,
+          "sectors_written": 9429344,
+          "write_ms": 431177,
+          "writes": 117626
+        }
+      },
+      "max_gap_s": 1.0097,
+      "observation_errors": 2,
+      "restore": null
+    },
+    "cache-1": {
+      "first_miss": {
+        "queue_full": {
+          "index": 387,
+          "late_ns": 1619963,
+          "pending": 32
+        }
+      },
+      "wal_cache": "writeback",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": true,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 93.008685,
+      "io_causes": {
+        "backend_io": 90,
+        "empty_reply": 891
+      },
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 9685,
+      "verified_tenants": 8426,
+      "failures": {
+        "queue_full": 1334,
+        "transport_or_io": 981
+      },
+      "missed": 1334,
+      "commands": 79211,
+      "routed": {
+        "c": 26070,
+        "go": 26280,
+        "rust": 25970
+      },
+      "overlap_s": 299.611865,
+      "max_arrival_delay_ms": 21.252,
+      "p95_worker_start_ms": 358.597,
+      "p95_workflow_ms": 917.983,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 1.9698,
+      "writer_write_ms": 0.0461,
+      "writer_syncs": 24980,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 48962,
+          "flushes": 25306,
+          "sectors_written": 4649536,
+          "write_ms": 68416,
+          "writes": 53245
+        },
+        "c": {
+          "flush_ms": 58893,
+          "flushes": 27515,
+          "sectors_written": 4449280,
+          "write_ms": 68589,
+          "writes": 57140
+        }
+      },
+      "max_gap_s": 2.6193,
+      "observation_errors": 75,
+      "restore": null
+    },
+    "sparse-1": {
+      "first_miss": {
+        "queue_full": {
+          "index": 338,
+          "late_ns": 526670,
+          "pending": 32
+        }
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 95.910743,
+      "io_causes": {},
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 11930,
+      "verified_tenants": 10000,
+      "failures": {
+        "queue_full": 70
+      },
+      "missed": 70,
+      "commands": 96036,
+      "routed": {
+        "c": 32012,
+        "go": 32012,
+        "rust": 32012
+      },
+      "overlap_s": 299.601854,
+      "max_arrival_delay_ms": 9.774,
+      "p95_worker_start_ms": 1.983,
+      "p95_workflow_ms": 314.995,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 1.1284,
+      "writer_write_ms": 0.0304,
+      "writer_syncs": 34517,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 17692,
+          "flushes": 55270,
+          "sectors_written": 4070664,
+          "write_ms": 37384,
+          "writes": 92966
+        },
+        "c": {
+          "flush_ms": 18663,
+          "flushes": 60935,
+          "sectors_written": 3975760,
+          "write_ms": 42558,
+          "writes": 97699
+        }
+      },
+      "max_gap_s": 1.0097,
+      "observation_errors": 0,
+      "restore": null
+    },
+    "sparse-2": {
+      "first_miss": {},
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 94.514031,
+      "io_causes": {},
+      "pair_completed": true,
+      "workload_passed": true,
+      "verified": 12000,
+      "verified_tenants": 10000,
+      "failures": {},
+      "missed": 0,
+      "commands": 96600,
+      "routed": {
+        "c": 32200,
+        "go": 32200,
+        "rust": 32200
+      },
+      "overlap_s": 299.640816,
+      "max_arrival_delay_ms": 9.92,
+      "p95_worker_start_ms": 1.5,
+      "p95_workflow_ms": 101.021,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 0.5746,
+      "writer_write_ms": 0.0289,
+      "writer_syncs": 36376,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 3822,
+          "flushes": 58075,
+          "sectors_written": 4059656,
+          "write_ms": 19094,
+          "writes": 98072
+        },
+        "c": {
+          "flush_ms": 4064,
+          "flushes": 64229,
+          "sectors_written": 3966080,
+          "write_ms": 20495,
+          "writes": 103404
+        }
+      },
+      "max_gap_s": 1.0094,
+      "observation_errors": 0,
+      "restore": {
+        "publications": 12000,
+        "restored_bytes": 943934400,
+        "restored_digests": 12000,
+        "tenants": 10000
+      }
+    },
+    "sparse-4": {
+      "first_miss": {
+        "scheduler_late": {
+          "index": 8578,
+          "late_ns": 62456061,
+          "pending": 9
+        }
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 106.69173,
+      "io_causes": {},
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 11998,
+      "verified_tenants": 9998,
+      "failures": {
+        "scheduler_late": 2
+      },
+      "missed": 2,
+      "commands": 96584,
+      "routed": {
+        "c": 32194,
+        "go": 32195,
+        "rust": 32195
+      },
+      "overlap_s": 299.605758,
+      "max_arrival_delay_ms": 62.456,
+      "p95_worker_start_ms": 1.039,
+      "p95_workflow_ms": 123.496,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 0.7095,
+      "writer_write_ms": 0.034,
+      "writer_syncs": 36964,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 5087,
+          "flushes": 57651,
+          "sectors_written": 4038792,
+          "write_ms": 23406,
+          "writes": 97635
+        },
+        "c": {
+          "flush_ms": 4952,
+          "flushes": 64072,
+          "sectors_written": 3956840,
+          "write_ms": 24375,
+          "writes": 104202
+        }
+      },
+      "max_gap_s": 1.0058,
+      "observation_errors": 0,
+      "restore": null
+    },
+    "dispatch-1": {
+      "first_miss": {
+        "queue_full": {
+          "collection_ns": 50542,
+          "index": 1299,
+          "late_ns": 754016,
+          "pending": 32,
+          "wake_lag_ns": 703474
+        },
+        "scheduler_late": {
+          "collection_ns": 12278500,
+          "index": 4692,
+          "late_ns": 76876973,
+          "pending": 32,
+          "wake_lag_ns": 64598473
+        }
+      },
+      "thread_switch_ms": 1.0,
+      "wake_lag_ms": {
+        "max": 78.454,
+        "p50": 0.263,
+        "p95": 3.324,
+        "p99": 14.557
+      },
+      "collection_ms": {
+        "max": 17.09,
+        "p50": 0.065,
+        "p95": 0.184,
+        "p99": 0.453
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 193.399625,
+      "io_causes": {},
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 10047,
+      "verified_tenants": 8503,
+      "failures": {
+        "queue_full": 1943,
+        "scheduler_late": 10
+      },
+      "missed": 1953,
+      "commands": 80887,
+      "routed": {
+        "c": 26962,
+        "go": 26963,
+        "rust": 26962
+      },
+      "overlap_s": 298.48441,
+      "max_arrival_delay_ms": 78.529,
+      "p95_worker_start_ms": 710.083,
+      "p95_workflow_ms": 1444.243,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 5.2627,
+      "writer_write_ms": 0.0855,
+      "writer_syncs": 23527,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 60772,
+          "flushes": 36696,
+          "sectors_written": 3127088,
+          "write_ms": 119147,
+          "writes": 62296
+        },
+        "c": {
+          "flush_ms": 60749,
+          "flushes": 40993,
+          "sectors_written": 3070544,
+          "write_ms": 116644,
+          "writes": 66412
+        }
+      },
+      "max_gap_s": 1.0099,
+      "observation_errors": 0,
+      "restore": null
+    },
+    "direct-1": {
+      "first_miss": {
+        "queue_full": {
+          "collection_ns": 35959,
+          "index": 7061,
+          "late_ns": 967501,
+          "pending": 32,
+          "wake_lag_ns": 931542
+        }
+      },
+      "thread_switch_ms": 1.0,
+      "wake_lag_ms": {
+        "max": 41.931,
+        "p50": 0.128,
+        "p95": 2.534,
+        "p99": 6.674
+      },
+      "collection_ms": {
+        "max": 0.707,
+        "p50": 0.042,
+        "p95": 0.087,
+        "p99": 0.143
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 114.57519,
+      "io_causes": {},
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 11624,
+      "verified_tenants": 9624,
+      "failures": {
+        "queue_full": 376
+      },
+      "missed": 376,
+      "commands": 93574,
+      "routed": {
+        "c": 31161,
+        "go": 31252,
+        "rust": 31161
+      },
+      "overlap_s": 299.579816,
+      "max_arrival_delay_ms": 41.946,
+      "p95_worker_start_ms": 52.312,
+      "p95_workflow_ms": 458.687,
+      "wal_sync_method": "open_datasync",
+      "writer_sync_ms": null,
+      "writer_write_ms": 3.1153,
+      "writer_syncs": 0,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 47970,
+          "flushes": 46926,
+          "sectors_written": 3807528,
+          "write_ms": 89208,
+          "writes": 78321
+        },
+        "c": {
+          "flush_ms": 49818,
+          "flushes": 62879,
+          "sectors_written": 3955376,
+          "write_ms": 91876,
+          "writes": 99356
+        }
+      },
+      "max_gap_s": 1.0098,
+      "observation_errors": 2,
+      "restore": null
+    },
+    "accept-1": {
+      "first_miss": {
+        "queue_full": {
+          "collection_ns": 40875,
+          "index": 688,
+          "late_ns": 1815675,
+          "pending": 32,
+          "wake_lag_ns": 1774800
+        }
+      },
+      "thread_switch_ms": 5.0,
+      "wake_lag_ms": {
+        "max": 33.512,
+        "p50": 0.184,
+        "p95": 2.929,
+        "p99": 6.498
+      },
+      "collection_ms": {
+        "max": 16.018,
+        "p50": 0.044,
+        "p95": 0.12,
+        "p99": 0.216
+      },
+      "wal_cache": "none",
+      "wal_device": "dedicated",
+      "initialize_and_recycle": false,
+      "client_vcpus": 3,
+      "affinity": {
+        "checkpoint_writer": [
+          0,
+          1
+        ],
+        "scheduler": [
+          2
+        ],
+        "worker_count": 16,
+        "workers": [
+          0,
+          1
+        ]
+      },
+      "host_timer_over_50ms": 0,
+      "client_cpu_s": 131.112548,
+      "io_causes": {},
+      "pair_completed": false,
+      "workload_passed": false,
+      "verified": 10680,
+      "verified_tenants": 8845,
+      "failures": {
+        "queue_full": 1320
+      },
+      "missed": 1320,
+      "commands": 85983,
+      "routed": {
+        "c": 28661,
+        "go": 28661,
+        "rust": 28661
+      },
+      "overlap_s": 298.768083,
+      "max_arrival_delay_ms": 36.089,
+      "p95_worker_start_ms": 652.473,
+      "p95_workflow_ms": 1350.606,
+      "wal_sync_method": "fdatasync",
+      "writer_sync_ms": 6.94,
+      "writer_write_ms": 0.0635,
+      "writer_syncs": 21113,
+      "full_buffers": 0,
+      "disk": {
+        "b": {
+          "flush_ms": 85456,
+          "flushes": 33451,
+          "sectors_written": 3177608,
+          "write_ms": 153567,
+          "writes": 56969
+        },
+        "c": {
+          "flush_ms": 81311,
+          "flushes": 37865,
+          "sectors_written": 3139824,
+          "write_ms": 140875,
+          "writes": 60825
+        }
+      },
+      "max_gap_s": 1.0094,
+      "observation_errors": 0,
+      "restore": null
+    }
+  },
+  "incomplete": {
+    "checkout": {
+      "state": "setup failed",
+      "pair_completed": false,
+      "last_checkpoint": null,
+      "reason": "Padded Linux device numbers prevented volume setup before timed traffic."
+    },
+    "sparse-3": {
+      "state": "incomplete",
+      "pair_completed": false,
+      "last_checkpoint": {
+        "phase": "running",
+        "scheduled": 449,
+        "dropped": 68,
+        "pending": 13,
+        "completed": 368,
+        "ok": 368,
+        "failures": {
+          "scheduler_late": 68
+        },
+        "elapsed_seconds": 12.13113
+      },
+      "reason": "Transfer SSH timed out before the app restart. The directory journal stops before drain."
+    }
+  }
+}

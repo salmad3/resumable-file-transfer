@@ -11,13 +11,16 @@ Every command opens a fresh TLS 1.3 connection. An arrival more than
 The client records the first missed slot for each cause. Dispatch time
 includes the wait for a worker.
 
+The [storage and scheduling trials](isolation.md) follow up on the
+11,199 missed starts in trial 7. They use the same workload and limits.
+
 ## Measured limits
 
-Neither service sustained 40 starts per second reliably on this Mac.
-The closest guest runs missed six starts across the pair. The ingress
-switch completed while traffic continued, but no pair met the
-full five-minute criteria. A sudden writer stop interrupted active
-commands even when recovery preserved every acknowledged change.
+The closest guest runs in this series missed six starts across the
+pair. Traffic continued through ingress replacement, but every
+five-minute ingress trial failed at least one check. A sudden writer
+stop interrupted commands even when recovery preserved every
+acknowledged change.
 
 ## Where the queue filled
 
@@ -161,18 +164,18 @@ a reply was missing, either of two adjacent states could be valid.
 
 ### Backup coverage
 
-The five-minute guest trials stopped before backup. A separate
+The first seven guest trials stopped before backup. A separate
 functional test ran for 12 seconds at five starts per second. It
 restored all 60 file digests over 4,719,672 bytes. The directory
 matched 50 resident lease generations before recovery and verified
-that no old fleet lease remained afterward. This check establishes
-restore behavior on a small population only.
+that no old fleet lease remained afterward. A [later trial](isolation.md#paired-results)
+verified both restores with 10,000 tenants per service.
 
 ## Reproduce the guest test
 
 Prepare the [raw disk](hosts.md#choose-a-disk-and-guest-configuration).
 Use [`paired_trial`](concurrent.md#compare-arrival-rates)
-with `template.raw` in both commands. A pair must agree on the drill,
+with `image="$lab/template.raw"`. A pair must agree on the drill,
 disk format, configuration and workload. Each controller fences the
 old writer and promotes its standby before accepting timed traffic.
 
