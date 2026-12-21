@@ -48,3 +48,14 @@ test-go: go
 race: | build
 	cd go && go test -race ./... && go build -race -o ../build/race .
 	GORACE=atexit_sleep_ms=0 SERVER=build/race $(TEST)
+
+.PHONY: rust test-rust
+rust: build/rust-server
+build/rust-server: $(wildcard rust/src/*.rs) rust/Cargo.toml rust/Cargo.lock Makefile | build
+	cd rust && cargo build --release --locked
+	cp rust/target/release/server $@
+
+test-rust: rust
+	cd rust && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+	cd rust && cargo test --locked
+	SERVER=build/rust-server $(TEST)
