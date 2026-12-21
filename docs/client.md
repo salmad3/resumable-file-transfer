@@ -30,11 +30,21 @@ cmp report.bin received.bin
 ## Recovery
 
 Keep the source stable until upload finishes. Supply a regular file of
-at most 64 MiB directly, without a symlink. The client reads it once for hashing, then sends the missing
-bytes in chunks of at most 1 MiB. A `part` status reports the stored
+at most 64 MiB directly, without a symlink. The client reads it
+once for hashing, then sends the missing bytes in chunks of at most 1 MiB. A `part` status reports the stored
 prefix length. When another writer advances the offset, wait for it to
-finish and run `stat` again. If a competing writer has already published
-the same digest, `put` checks the completed size before returning success.
+finish and run `stat` again.
+
+If the object already exists, `put` reads it back in chunks and verifies
+the digest. This costs one full download, including when another writer
+finishes first or you rerun `put` after losing the last reply. A digest
+mismatch leaves the published object untouched. Keep your source and
+check the stored copy. Use `stat` for a cheaper size and progress check.
+
+The client checks the open file’s metadata and the identity of its path.
+These checks can detect edits and replacements during a transfer. They
+cannot freeze the source. If the source changes during the last request,
+the server may already have published the earlier version.
 
 On slower links, try `store put report.bin --chunk 65536` or
 `store get "$digest" received.bin --chunk 65536`. Each chunk needs

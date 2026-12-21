@@ -7,7 +7,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from . import Client, ProtocolError, ServerError
-from .transfer import CHUNK
+from .transfer import CHUNK, IntegrityError
 from .transport import connection_options
 
 RECOVERY = {
@@ -62,7 +62,12 @@ def main() -> int:
         uncertain = isinstance(
             exc, (TimeoutError, ConnectionResetError, BrokenPipeError, ProtocolError)
         ) or (isinstance(exc, ServerError) and exc.code == "IO")
-        if uncertain and args.command in RECOVERY:
+        if isinstance(exc, IntegrityError):
+            print(
+                "Keep the source and check the stored copy before retrying.",
+                file=sys.stderr,
+            )
+        elif uncertain and args.command in RECOVERY:
             print(RECOVERY[args.command], file=sys.stderr)
         return 1
     return 0

@@ -7,6 +7,7 @@ import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from .transport import ProtocolError, ServerError, Transport
 
@@ -26,10 +27,16 @@ def check_chunk(chunk: int) -> None:
         raise ValueError("chunk size must be between 4096 and 1048576 bytes")
 
 
-def verified_size(status: Status, total: int) -> Status:
-    if status.state != "done" or status.size != total:
-        raise ProtocolError("server did not confirm the completed object")
-    return status
+def check_source(source: Path, stream: BinaryIO, initial: os.stat_result) -> None:
+    if not os.path.samestat(initial, os.lstat(source)):
+        raise ValueError("source path changed while uploading")
+    current = os.fstat(stream.fileno())
+    if (current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
+        initial.st_size,
+        initial.st_mtime_ns,
+        initial.st_ctime_ns,
+    ):
+        raise ValueError("source changed while uploading")
 
 
 def check_digest(digest: str) -> None:
@@ -42,6 +49,10 @@ def parse_status(digest: str, header: str) -> Status:
     if not match or int(match[2]) > MAX_SIZE:
         raise ProtocolError("invalid status")
     return Status(digest, int(match[2]), match[1].lower())
+
+
+class IntegrityError(ProtocolError):
+    """The received object does not match its content digest."""
 
 
 class Client(Transport):
@@ -70,6 +81,7 @@ class Client(Transport):
                 checksum.update(stream.read(CHUNK))
             if stream.tell() != total or stream.read(1):
                 raise ValueError("source size changed while hashing")
+            check_source(source, stream, info)
             digest = checksum.hexdigest()
             try:
                 status = self.stat(digest)
@@ -79,7 +91,9 @@ class Client(Transport):
                 offset = 0
             else:
                 if status.state == "done":
-                    return verified_size(status, total)
+                    self._confirm_existing(status, total, chunk)
+                    check_source(source, stream, info)
+                    return status
                 offset = status.size
                 if offset >= total:
                     raise ValueError(
@@ -90,12 +104,8 @@ class Client(Transport):
             while True:  # An empty object still needs a PUT.
                 length = min(chunk, total - offset)
                 block = stream.read(length)
-                current = os.fstat(stream.fileno())
-                if (
-                    len(block) != length
-                    or current.st_mtime_ns != info.st_mtime_ns
-                    or current.st_size != total
-                ):
+                check_source(source, stream, info)
+                if len(block) != length:
                     raise ValueError("source changed while uploading")
                 try:
                     header, _ = self._request(
@@ -105,7 +115,10 @@ class Client(Transport):
                     if exc.code != "EXISTS":
                         raise
                     # A concurrent writer may have finished after our STAT.
-                    return verified_size(self.stat(digest), total)
+                    status = self.stat(digest)
+                    self._confirm_existing(status, total, chunk)
+                    check_source(source, stream, info)
+                    return status
                 offset += length
                 status = parse_status(digest, header)
                 if status.size != offset or (status.state == "done") != (
@@ -113,7 +126,45 @@ class Client(Transport):
                 ):
                     raise ProtocolError("unexpected upload offset or state")
                 if offset == total:
+                    check_source(source, stream, info)
                     return status
+
+    def _confirm_existing(self, status: Status, total: int, chunk: int) -> None:
+        if status.state != "done" or status.size != total:
+            raise ProtocolError("server did not confirm the completed object")
+        # A matching published length cannot detect damage since publication.
+        self._read_verified(status.sha256, chunk, expected_size=total)
+
+    def _read_verified(
+        self,
+        digest: str,
+        chunk: int,
+        *,
+        output: BinaryIO | None = None,
+        expected_size: int | None = None,
+    ) -> Status:
+        offset = 0
+        checksum = hashlib.sha256()
+        while True:  # Empty objects also need a GET.
+            header, data = self._request(f"GET {digest} {offset} {chunk}")
+            size = int(header.split(" ")[2])
+            if expected_size is None:
+                expected_size = size
+            if (
+                size != expected_size
+                or size > MAX_SIZE
+                or len(data) != min(chunk, size - offset)
+            ):
+                raise ProtocolError("inconsistent download length")
+            if output is not None:
+                output.write(data)
+            checksum.update(data)
+            offset += len(data)
+            if offset == size:
+                break
+        if checksum.hexdigest() != digest:
+            raise IntegrityError(f"download digest mismatch for {digest}")
+        return Status(digest, offset, "done")
 
     def get(self, digest: str, destination: Path, *, chunk: int = CHUNK) -> Status:
         """Expose a new destination only after verifying the complete object."""
@@ -125,26 +176,7 @@ class Client(Transport):
         fd, stage = tempfile.mkstemp(dir=destination.parent, prefix=".download-")
         try:
             with os.fdopen(fd, "wb") as stream:
-                offset = 0
-                total = None
-                checksum = hashlib.sha256()
-                while total is None or offset < total:
-                    header, data = self._request(f"GET {digest} {offset} {chunk}")
-                    # The transport has already checked the data header.
-                    size = int(header.split(" ")[2])
-                    if total is None:
-                        total = size
-                    if (
-                        size != total
-                        or size > MAX_SIZE
-                        or len(data) != min(chunk, total - offset)
-                    ):
-                        raise ProtocolError("inconsistent download length")
-                    stream.write(data)
-                    checksum.update(data)
-                    offset += len(data)
-                if checksum.hexdigest() != digest:
-                    raise ProtocolError("download digest mismatch")
+                status = self._read_verified(digest, chunk, output=stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.link(stage, destination)
@@ -155,4 +187,4 @@ class Client(Transport):
             os.fsync(directory)
         finally:
             os.close(directory)
-        return Status(digest, offset, "done")
+        return status

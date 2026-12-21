@@ -13,7 +13,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from support import TOKEN, Server
 
@@ -270,7 +270,84 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual((status.state, status.size), (state, size))
             with patch.object(client, "_request", wraps=request) as calls:
                 self.assertEqual(client.put(source), status)
-                calls.assert_called_once_with(f"STAT {digest}")
+                self.assertEqual(
+                    calls.call_args_list,
+                    [
+                        call(f"STAT {digest}"),
+                        call(f"GET {digest} 0 1048576"),
+                        call(f"GET {digest} 1048576 1048576"),
+                    ],
+                )
+
+    def test_duplicate_put_checks_existing_bytes_after_restart(self):
+        source = self.root / "source"
+        source.write_bytes(bytes(8192) + b"a")
+        with Server() as server:
+            uploaded = Client(port=server.port, token_file=self.token).put(source)
+            server.stop()
+            blob = server.root / "alpha" / f"{uploaded.sha256}.blob"
+            with blob.open("r+b") as data:
+                data.seek(-1, os.SEEK_END)
+                data.write(b"b")
+            server.start()
+            client = Client(port=server.port, token_file=self.token)
+            self.assertEqual(client.stat(uploaded.sha256), uploaded)
+            with self.assertRaisesRegex(ProtocolError, "digest mismatch"):
+                client.put(source, chunk=4096)
+            target = self.root / "copy"
+            with self.assertRaisesRegex(ProtocolError, "digest mismatch"):
+                client.get(uploaded.sha256, target, chunk=4096)
+            self.assertFalse(target.exists())
+            self.assertEqual(blob.read_bytes(), bytes(8192) + b"b")
+            error = self.cli(server.port, "put", str(source), success=False)
+            self.assertIn("check the stored copy", error)
+            self.assertNotIn("rerun put", error)
+
+    def test_replaced_source_during_duplicate_check(self):
+        source = self.root / "source"
+        source.write_bytes(b"first")
+        replacement = self.root / "replacement"
+        replacement.write_bytes(b"later")
+        with Server() as server:
+            client = Client(port=server.port, token_file=self.token)
+            status = client.put(source)
+            request = client._request
+
+            def replace(command, payload=b""):
+                result = request(command, payload)
+                if command.startswith("STAT "):
+                    replacement.replace(source)
+                return result
+
+            with (
+                patch.object(client, "_request", side_effect=replace),
+                self.assertRaisesRegex(ValueError, "source path changed"),
+            ):
+                client.put(source)
+            self.assertEqual(client.stat(status.sha256), status)
+
+    def test_same_size_change_while_waiting_for_ack(self):
+        source = self.root / "source"
+        source.write_bytes(b"first")
+        with Server() as server:
+            client = Client(port=server.port, token_file=self.token)
+            request = client._request
+
+            def change(command, payload=b""):
+                result = request(command, payload)
+                if command.startswith("PUT "):
+                    source.write_bytes(b"later")
+                    os.utime(source, (1, 1))
+                return result
+
+            with (
+                patch.object(client, "_request", side_effect=change),
+                self.assertRaisesRegex(ValueError, "source changed"),
+            ):
+                client.put(source)
+            old = hashlib.sha256(b"first").hexdigest()
+            self.assertEqual(client.stat(old).state, "done")
+            self.assertNotEqual(client.put(source).sha256, old)
 
     def test_ambiguous_abort_warns_against_replay(self):
         for reply in [b"", b"ERR IO\n"]:
