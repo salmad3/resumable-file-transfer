@@ -1,0 +1,123 @@
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="file-transfer-probes",instance="monitor"}'
+        values: '1+0x5 0+0x3'
+      - series: 'up{job="file-transfer-proxy",instance="edge"}'
+        values: '1+0x9'
+      - series: 'haproxy_backend_active_servers{job="file-transfer-proxy",instance="edge",proxy="file_transfer"}'
+        values: '2+0x5 0+0x3'
+      - series: 'file_transfer_backend_ready{job="file-transfer-probes",instance="monitor",backend="go"}'
+        values: '0+0x9'
+      - series: 'file_transfer_backend_ready{job="file-transfer-probes",instance="monitor",backend="c"}'
+        values: '1+0x5 0+0x3'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: FileTransferBackendUnavailable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: FileTransferBackendUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: file-transfer-probes
+              instance: monitor
+              backend: go
+              severity: warning
+            exp_annotations:
+              summary: "The go server is failing authenticated probes."
+      - eval_time: 2m
+        alertname: FileTransferBackendUnavailable
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: FileTransferNoRoute
+        exp_alerts:
+          - exp_labels:
+              job: file-transfer-proxy
+              instance: edge
+              proxy: file_transfer
+              severity: critical
+            exp_annotations:
+              summary: "HAProxy has no available file transfer server."
+      - eval_time: 2m
+        alertname: FileTransferMonitorUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: file-transfer-probes
+              instance: monitor
+              severity: critical
+            exp_annotations:
+              summary: "Check the file-transfer-probes scrape target and its supervisor."
+
+  - interval: 15s
+    input_series:
+      - series: 'up{job="file-transfer-database",instance="writer"}'
+        values: '1+0x9'
+      - series: 'file_transfer_postgres_up{job="file-transfer-database",instance="writer"}'
+        values: '1+0x5 0+0x3'
+      - series: 'file_transfer_postgres_collected_timestamp_seconds{job="file-transfer-database",instance="writer"}'
+        values: '0+0x5 90+15x3'
+      - series: 'file_transfer_postgres_synchronous_standbys{job="file-transfer-database",instance="writer"}'
+        values: '1 0+0x3 1+0x2'
+      - series: 'file_transfer_postgres_connection_headroom{job="file-transfer-database",instance="writer"}'
+        values: '3+0x5'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: FileTransferDatabaseStatsUnavailable
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: FileTransferDatabaseStatsUnavailable
+        exp_alerts: &unavailable
+          - exp_labels:
+              job: file-transfer-database
+              instance: writer
+              severity: critical
+            exp_annotations:
+              summary: "Check the file transfer database observer and textfile collector."
+      - eval_time: 2m
+        alertname: FileTransferDatabaseStatsUnavailable
+        exp_alerts: *unavailable
+      - eval_time: 45s
+        alertname: FileTransferReplicationUnavailable
+        exp_alerts:
+          - exp_labels:
+              job: file-transfer-database
+              instance: writer
+              severity: critical
+            exp_annotations:
+              summary: "The file transfer writer lacks a primary or synchronous standby."
+      - eval_time: 1m
+        alertname: FileTransferDatabaseCapacity
+        exp_alerts:
+          - exp_labels:
+              job: file-transfer-database
+              instance: writer
+              severity: warning
+            exp_annotations:
+              summary: "Fewer than ten unreserved file transfer database connections remain."
+
+  - interval: 15s
+    input_series:
+      - series: 'file_transfer_postgres_sync_waiters{job="file-transfer-database",instance="writer"}'
+        values: '1+0x4'
+      - series: 'file_transfer_postgres_replay_backlog_bytes{job="file-transfer-database",instance="writer"}'
+        values: '0 100 200 300 0'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: FileTransferReplayBacklog
+        exp_alerts: []
+      - eval_time: 45s
+        alertname: FileTransferReplayBacklog
+        exp_alerts:
+          - exp_labels:
+              job: file-transfer-database
+              instance: writer
+              severity: warning
+            exp_annotations:
+              summary: "Synchronous commits are waiting while the file transfer standby is behind."
+      - eval_time: 1m
+        alertname: FileTransferReplayBacklog
+        exp_alerts: []

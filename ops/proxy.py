@@ -1,0 +1,44 @@
+"""Print an HAProxy configuration for three interchangeable TCP servers."""
+
+import argparse
+
+from ports import BACKENDS, ports
+
+
+def main():
+    args = ports(argparse.ArgumentParser(description=__doc__), proxy=True)
+    print(f"""global
+    maxconn 4096
+
+defaults
+    mode tcp
+    retries 0
+    timeout connect 500ms
+    timeout check 750ms
+    timeout client 7s
+    timeout server 7s
+
+listen file_transfer
+    bind 127.0.0.1:{args.listen}
+    balance roundrobin
+    option httpchk
+    http-check connect port {args.metrics}
+    http-check send meth GET uri-lf /ready/%[srv_name] ver HTTP/1.1 hdr Host localhost
+    http-check expect status 200
+    default-server check inter 500ms fall 1 rise 1
+    .if version_atleast(3.1)
+    default-server init-state fully-down
+    .endif""")
+    for name in BACKENDS:
+        print(f"    server {name} 127.0.0.1:{getattr(args, name)}")
+    if args.prometheus:
+        print(f"""
+frontend traffic
+    bind 127.0.0.1:{args.prometheus}
+    mode http
+    http-request use-service prometheus-exporter if {{ path /metrics }}
+    http-request deny""")
+
+
+if __name__ == "__main__":
+    main()

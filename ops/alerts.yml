@@ -1,0 +1,74 @@
+groups:
+  - name: file-transfer
+    interval: 15s
+    rules:
+      - alert: FileTransferMonitorUnavailable
+        expr: |
+          up{job=~"file-transfer-(probes|proxy)"} == 0
+          or absent(up{job="file-transfer-probes"})
+          or absent(up{job="file-transfer-proxy"})
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Check the {{ $labels.job }} scrape target and its supervisor."
+
+      - alert: FileTransferNoRoute
+        expr: haproxy_backend_active_servers{job="file-transfer-proxy",proxy="file_transfer"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "HAProxy has no available file transfer server."
+
+      - alert: FileTransferBackendUnavailable
+        expr: |
+          file_transfer_backend_ready{job="file-transfer-probes"} == 0
+          and on (job, instance)
+          max by (job, instance) (file_transfer_backend_ready{job="file-transfer-probes"}) == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The {{ $labels.backend }} server is failing authenticated probes."
+
+      - alert: FileTransferDatabaseStatsUnavailable
+        expr: |
+          file_transfer_postgres_up{job="file-transfer-database"} == 0
+          or time() - file_transfer_postgres_collected_timestamp_seconds{job="file-transfer-database"} > 30
+          or up{job="file-transfer-database"} == 0
+          or (up{job="file-transfer-database"} unless on (job, instance) file_transfer_postgres_up)
+          or absent(up{job="file-transfer-database"})
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Check the file transfer database observer and textfile collector."
+
+      - alert: FileTransferReplicationUnavailable
+        expr: |
+          file_transfer_postgres_primary{job="file-transfer-database"} == 0
+          or file_transfer_postgres_synchronous_standbys{job="file-transfer-database"} == 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "The file transfer writer lacks a primary or synchronous standby."
+
+      - alert: FileTransferDatabaseCapacity
+        expr: file_transfer_postgres_connection_headroom{job="file-transfer-database"} < 10
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Fewer than ten unreserved file transfer database connections remain."
+
+      - alert: FileTransferReplayBacklog
+        expr: |
+          file_transfer_postgres_sync_waiters{job="file-transfer-database"} > 0
+          and on (job, instance) file_transfer_postgres_replay_backlog_bytes{job="file-transfer-database"} > 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Synchronous commits are waiting while the file transfer standby is behind."
