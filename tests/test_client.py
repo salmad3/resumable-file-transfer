@@ -304,6 +304,12 @@ class ClientTests(unittest.TestCase):
             error = self.cli(server.port, "put", str(source), success=False)
             self.assertIn("check the stored copy", error)
             self.assertNotIn("rerun put", error)
+            error = self.cli(
+                server.port, "get", uploaded.sha256, str(target), success=False
+            )
+            self.assertIn("stored copy", error)
+            self.assertNotIn("source", error)
+            self.assertFalse(target.exists())
 
     def test_replaced_source_during_duplicate_check(self):
         source = self.root / "source"
@@ -402,7 +408,7 @@ class ClientTests(unittest.TestCase):
         link = self.root / "alias"
         source.touch()
         link.symlink_to(source)
-        with Server() as server:
+        with Server(limit=1) as server:
             client = Client(port=server.port, token_file=self.token)
             with self.assertRaises(OSError):
                 client.put(link)
@@ -411,6 +417,7 @@ class ClientTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "64 MiB"):
                 client.put(source)
             source.write_bytes(bytes((1 << 20) + 1))
+            original = hashlib.sha256(source.read_bytes()).hexdigest()
             request = client._request
 
             def mutate(command, payload=b""):
@@ -419,11 +426,30 @@ class ClientTests(unittest.TestCase):
                     source.write_bytes(b"changed")
                 return result
 
+            args = [
+                "client",
+                "--port",
+                str(server.port),
+                "--token-file",
+                str(self.token),
+                "put",
+                str(source),
+            ]
             with (
-                patch.object(client, "_request", side_effect=mutate),
-                self.assertRaisesRegex(ValueError, "source changed"),
+                patch.object(Client, "_request", side_effect=mutate),
+                patch.object(sys, "argv", args),
+                redirect_stderr(io.StringIO()) as diagnostic,
             ):
+                self.assertEqual(main(), 1)
+            message = diagnostic.getvalue()
+            self.assertIn("source changed", message)
+            self.assertIn(f"stat {original}", message)
+            self.assertIn("1048576", message)
+            self.assertEqual(client.stat(original).size, 1 << 20)
+            with self.assertRaisesRegex(ServerError, "FULL"):
                 client.put(source)
+            client.abort(original)
+            self.assertEqual(client.put(source).state, "done")
 
     def test_smaller_chunks_and_conflicting_publication(self):
         source = self.root / "source"
@@ -480,6 +506,15 @@ class ClientTests(unittest.TestCase):
             sock.send.side_effect = [10, BrokenPipeError()]
             sock.recv.return_value = b"ERR BUSY\n"
             with self.assertRaisesRegex(ServerError, "BUSY"):
+                client._request(f"PUT {'a' * 64} 1 0 1", b"x")
+            for code in ("BUSY", "EXISTS"):
+                sock.send.side_effect = [10, ssl.SSLEOFError()]
+                sock.recv.return_value = f"ERR {code}\n".encode()
+                with self.assertRaisesRegex(ServerError, code):
+                    client._request(f"PUT {'a' * 64} 1 0 1", b"x")
+            sock.send.side_effect = [10, ssl.SSLEOFError()]
+            sock.recv.return_value = b"OK DONE 1\n"
+            with self.assertRaises(ssl.SSLEOFError):
                 client._request(f"PUT {'a' * 64} 1 0 1", b"x")
             sock.send.side_effect = [1, 1]
             with (

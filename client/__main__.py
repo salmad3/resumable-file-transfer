@@ -80,10 +80,12 @@ def main() -> int:
             or (isinstance(exc, ServerError) and exc.code == "IO")
         )
         if isinstance(exc, IntegrityError):
-            print(
-                "Keep the source and check the stored copy before retrying.",
-                file=sys.stderr,
+            advice = (
+                "Keep the source and check the stored copy before retrying."
+                if args.command == "put"
+                else "Check the stored copy before downloading again."
             )
+            print(advice, file=sys.stderr)
         elif uncertain and args.command in RECOVERY:
             print(RECOVERY[args.command], file=sys.stderr)
         return 1

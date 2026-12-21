@@ -44,7 +44,11 @@ check the stored copy. Use `stat` for a cheaper size and progress check.
 The client checks the open file’s metadata and the identity of its path.
 These checks can detect edits and replacements during a transfer. They
 cannot freeze the source. If the source changes during the last request,
-the server may already have published the earlier version.
+the server may already have published the earlier version. When a
+source change interrupts a transfer with confirmed progress, the error
+includes the original digest and the last confirmed offset. Run
+`stat` with that digest. If the result is `part`, it still occupies
+a slot. Check with other writers before using `abort` to free it.
 
 On slower links, try `store put report.bin --chunk 65536` or
 `store get "$digest" received.bin --chunk 65536`. Each chunk needs

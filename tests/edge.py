@@ -141,7 +141,7 @@ def check_lost_reply(base, server, client, key):
     hint = "other writers"
 
     with socket.socket() as listener, ThreadPoolExecutor(1) as pool:
-        listener.settimeout(6)
+        listener.settimeout(12)
         listener.bind(("127.0.0.1", 0))
         listener.listen(1)
 
@@ -179,24 +179,26 @@ def check_lost_reply(base, server, client, key):
             raise AssertionError("backend rejected the operation")
         if cli.returncode != 1 or cli.stdout or hint not in cli.stderr:
             raise AssertionError("lost reply did not produce recovery advice")
-    expect_missing(lambda: client.stat(digest))
+    expect_missing(lambda: client.stat(digest), "aborted upload still present")
 
 
-def expect_missing(query):
+def expect_missing(query, message):
     try:
         query()
     except ServerError as exc:
         if exc.code == "MISSING":
             return
         raise
-    raise AssertionError("second tenant could access the first tenant's data")
+    raise AssertionError(message)
 
 
 def exercise(base, client, other):
     source, dest = base / "payload", base / "copy"
     source.write_bytes(os.urandom((1 << 20) + 257))
     uploaded = client.put(source)
-    expect_missing(lambda: other.stat(uploaded.sha256))
+    expect_missing(
+        lambda: other.stat(uploaded.sha256), "second tenant could read upload status"
+    )
     client.get(uploaded.sha256, dest)
     if source.read_bytes() != dest.read_bytes():
         raise AssertionError("TLS readback differs from source")

@@ -127,7 +127,12 @@ def send(sock: socket.socket, deadline: float, packet: bytes) -> None:
         sock.settimeout(remaining(deadline))
         try:
             count = sock.send(pending)
-        except (BrokenPipeError, ConnectionResetError) as failure:
+        except (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            ssl.SSLError,
+        ) as failure:
             # A rejection may have arrived while we were still writing.
             # Preserve a complete ERR line, never infer success here.
             try:

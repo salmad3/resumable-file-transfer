@@ -27,16 +27,33 @@ def check_chunk(chunk: int) -> None:
         raise ValueError("chunk size must be between 4096 and 1048576 bytes")
 
 
-def check_source(source: Path, stream: BinaryIO, initial: os.stat_result) -> None:
-    if not os.path.samestat(initial, os.lstat(source)):
-        raise ValueError("source path changed while uploading")
+def check_source(
+    source: Path,
+    stream: BinaryIO,
+    initial: os.stat_result,
+    progress: Status | None = None,
+) -> None:
     current = os.fstat(stream.fileno())
-    if (current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
+    try:
+        same_path = os.path.samestat(initial, os.lstat(source))
+    except FileNotFoundError:
+        same_path = False
+    if not same_path:
+        message = "source path changed while uploading"
+    elif (current.st_size, current.st_mtime_ns, current.st_ctime_ns) != (
         initial.st_size,
         initial.st_mtime_ns,
         initial.st_ctime_ns,
     ):
-        raise ValueError("source changed while uploading")
+        message = "source changed while uploading"
+    else:
+        return
+    if progress is not None:
+        message += (
+            f". Last confirmed offset {progress.size}. Run stat {progress.sha256}"
+            " to check the original upload"
+        )
+    raise ValueError(message)
 
 
 def check_digest(digest: str) -> None:
@@ -89,10 +106,11 @@ class Client(Transport):
                 if exc.code != "MISSING":
                     raise
                 offset = 0
+                status = None
             else:
                 if status.state == "done":
                     self._confirm_existing(status, total, chunk)
-                    check_source(source, stream, info)
+                    check_source(source, stream, info, status)
                     return status
                 offset = status.size
                 if offset >= total:
@@ -104,7 +122,7 @@ class Client(Transport):
             while True:  # An empty object still needs a PUT.
                 length = min(chunk, total - offset)
                 block = stream.read(length)
-                check_source(source, stream, info)
+                check_source(source, stream, info, status)
                 if len(block) != length:
                     raise ValueError("source changed while uploading")
                 try:
@@ -117,7 +135,7 @@ class Client(Transport):
                     # A concurrent writer may have finished after our STAT.
                     status = self.stat(digest)
                     self._confirm_existing(status, total, chunk)
-                    check_source(source, stream, info)
+                    check_source(source, stream, info, status)
                     return status
                 offset += length
                 status = parse_status(digest, header)
@@ -126,7 +144,7 @@ class Client(Transport):
                 ):
                     raise ProtocolError("unexpected upload offset or state")
                 if offset == total:
-                    check_source(source, stream, info)
+                    check_source(source, stream, info, status)
                     return status
 
     def _confirm_existing(self, status: Status, total: int, chunk: int) -> None:
