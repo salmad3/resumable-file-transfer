@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
 
+from ingress import check_stalled_replies, verify_stalled_writes
 from ingress_load import (
     LANGUAGES,
     PREFIX,
@@ -25,6 +26,71 @@ from ingress_load import (
     record_timeout,
     valid_timing,
 )
+
+
+class StalledWrites(unittest.TestCase):
+    def test_stalled_write_acknowledgement_is_distinct_and_redacted(self):
+        future = Mock()
+        future.result.return_value = b"OK DONE 9\n"
+        with self.assertRaises(AssertionError) as failure:
+            check_stalled_replies([future])
+        self.assertIn("('c', 'acknowledged'): 1", str(failure.exception))
+        self.assertNotIn("OK ", str(failure.exception))
+        self.assertNotIn("DONE", str(failure.exception))
+
+    def test_all_stalled_replies_must_be_backend_errors(self):
+        pending = [Mock() for _ in range(4)]
+        pending[0].result.return_value = b""
+        pending[1].result.return_value = b"ERR IO\n"
+        pending[2].result.side_effect = OSError("private")
+        pending[3].result.return_value = b"private"
+        with self.assertRaises(AssertionError) as failure:
+            check_stalled_replies(pending)
+        message = str(failure.exception)
+        self.assertIn("('c', 'empty_reply'): 1", message)
+        self.assertIn("('rust', 'transport'): 1", message)
+        self.assertIn("('c', 'unexpected'): 1", message)
+        self.assertNotIn("private", message)
+        self.assertNotIn("backend_io", message)
+        for f in pending:
+            f.result.assert_called_once()
+
+    def test_one_failed_read_does_not_skip_other_tenants(self):
+        app = Mock()
+        expected = b"OK DONE 9\n"
+        tokens = ["first", "second", "third"]
+        app.request.side_effect = [expected, b"ERR MISSING\n", expected]
+        with self.assertRaisesRegex(AssertionError, "'missing': 1"):
+            verify_stalled_writes(app, tokens)
+        self.assertEqual(
+            [c.kwargs["token"] for c in app.request.call_args_list], tokens
+        )
+
+    def test_all_failed_checks_are_distinct_and_redacted(self):
+        app = Mock()
+        app.request.side_effect = [
+            b"ERR MISSING\n",
+            b"ERR NOROUTE\n",
+            b"ERR IO\n",
+            b"ERR BUSY\n",
+            b"",
+            OSError("private"),
+            b"private",
+        ]
+        with self.assertRaises(AssertionError) as failure:
+            verify_stalled_writes(app, [f"private{i}" for i in range(7)])
+        self.assertEqual(app.request.call_count, 7)
+        self.assertNotIn("private", str(failure.exception))
+        for reason in (
+            "missing",
+            "no_route",
+            "backend_io",
+            "busy",
+            "empty_reply",
+            "transport",
+            "unexpected",
+        ):
+            self.assertIn(f"'{reason}': 1", str(failure.exception))
 
 
 class BaselineTimeout(unittest.TestCase):

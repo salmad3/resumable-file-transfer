@@ -168,7 +168,7 @@ def restart_apps(app, state):
     return timings
 
 
-UNAVAILABLE = (b"", b"ERR IO\n", b"ERR BUSY\n")
+UNAVAILABLE = (b"", b"ERR IO\n", b"ERR BUSY\n", b"ERR NOROUTE\n")
 
 
 def write_samples(app, state, gate, lang, token):

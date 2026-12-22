@@ -24,11 +24,16 @@ KEYS = [b"a" * 64, b"b" * 64]
 SUCCESS = ("ok", [("command", 1)] * 3, 0, 3, 1)
 
 
-def exporter(c, go, rust):
-    return 200, "\n".join(
+def exporter(c, go, rust, refusal=0):
+    lines = [
         f'haproxy_server_sessions_total{{proxy="test",server="{lang}"}} {count}'
         for lang, count in zip(traffic.LANGUAGES, [c, go, rust], strict=True)
-    )
+    ]
+    if refusal is not None:
+        lines.append(
+            f'haproxy_server_sessions_total{{proxy="test",server="refusal"}} {refusal}'
+        )
+    return 200, "\n".join(lines)
 
 
 def records(path):
@@ -397,6 +402,38 @@ class CheckpointTests(unittest.TestCase):
                 self.assertEqual(report["commands"], 6)
                 self.assertEqual(records(self.path)[-1]["metrics_error"], reason)
                 self.path.unlink()
+
+    def test_refusal_counter_cannot_mask_missing_sessions_or_extra_traffic(self):
+        with (
+            self.assertRaisesRegex(traffic.CounterError, "missing_refusal"),
+            patch("traffic.scrape", return_value=exporter(1, 2, 3, None)),
+        ):
+            traffic.session_snapshot(9111)
+
+        for sessions, refusal, reason in (
+            (1, 10, "refusal_session"),
+            (2, 10, "refusal_session"),
+            (2, 6, "counter_reset"),
+            (2, None, "final_missing_refusal"),
+        ):
+            with self.subTest(sessions=sessions, refusal=refusal):
+                self.path.unlink(missing_ok=True)
+                report = self.trial(
+                    [
+                        exporter(0, 0, 0, 7),
+                        exporter(sessions, sessions, sessions, refusal),
+                    ],
+                    return_value=SUCCESS,
+                )
+                self.assertFalse(report["passed"])
+                self.assertFalse(report["metrics_verified"])
+                self.assertEqual(report["metrics_error"], reason)
+                if reason == "refusal_session":
+                    self.assertEqual(report["refusal_sessions"], 3)
+                    self.assertEqual(
+                        report["routed_sessions"],
+                        dict.fromkeys(traffic.LANGUAGES, sessions),
+                    )
 
     def test_proxy_switch_invalidates_matching_deltas(self):
         # These counters would otherwise account for every command.

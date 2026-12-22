@@ -39,6 +39,12 @@ listen file_transfer
     .endif""")
     for name in BACKENDS:
         print(f"    server {name} 127.0.0.1:{getattr(args, name)}")
+    # Only the refusal listener skips health checks. Clear the inherited
+    # DOWN state for this server or it can never answer during an outage.
+    print(f"""    .if version_atleast(3.1)
+    default-server init-state none
+    .endif
+    server refusal 127.0.0.1:{args.refusal} backup no-check""")
     if args.prometheus:
         print(f"""
 frontend traffic

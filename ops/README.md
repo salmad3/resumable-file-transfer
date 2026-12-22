@@ -25,12 +25,26 @@ by EOF within one second. This exercises the database replay barrier without
 creating an object. A failed probe or a result older than 2.5 seconds returns
 HTTP 503. `READY 9110` only means the HTTP listener has opened.
 
+Upgrade [clients with a fallback](../docs/client-failover.md) before
+changing the proxy. Older clients stop on an explicit route refusal,
+even when another ingress could serve the read.
+
+Start the [refusal listener](refuse.py) under its own supervisor in the
+same trusted namespace as HAProxy. It needs no keys or database access.
+Keep the listener on loopback. It receives the original request, including
+the token, and discards it without logging it.
+
+```sh
+python3 -B ops/refuse.py --port 9113
+```
+
+Pass that port to the proxy generator with `--refusal`.
 Run HAProxy under a separate supervisor. The example uses the built-in
 Prometheus exporter (`+PROMEX` in `haproxy -vv`).
 
 ```sh
 python3 -B ops/proxy.py --c 9101 --go 9102 --rust 9103 --metrics 9110 \
-  --listen 9100 --prometheus 9111 > build/haproxy.cfg
+  --listen 9100 --refusal 9113 --prometheus 9111 > build/haproxy.cfg
 haproxy -c -f build/haproxy.cfg
 haproxy -db -f build/haproxy.cfg
 ```
@@ -38,9 +52,28 @@ haproxy -db -f build/haproxy.cfg
 HAProxy checks `/ready/c`, `/ready/go` and `/ready/rust` every 500 ms.
 One failed check removes that server from rotation. One successful check
 restores it. Losing the monitor removes all three. HAProxy 3.1 and later
-start each server down. Earlier versions assume health at startup. Keep
+start each application server down. Earlier versions assume health at startup. Keep
 the [TLS listener](../deploy/nginx.conf) closed until the first checks
 complete and verify the routes after each restart.
+
+When all three servers leave rotation, HAProxy selects a backup that can
+only return `ERR NOROUTE`. A complete refusal means no application
+received that command. If the listener also fails, a client may still
+lose the reply. Treat a lost write acknowledgment as uncertain.
+
+The listener handles up to 128 requests at once and allows four seconds
+per request. An incomplete frame, slow sender or saturated listener can
+still lose a reply. Monitor the listener process directly. HAProxy skips
+health checks for this backup so it can work if the monitor itself stops.
+The lab checks the listener directly during measurements. Each probe
+sends `probe` followed by LF on the refusal port and expects exactly
+`ERR NOROUTE` followed by LF and EOF within one second. These direct
+checks bypass HAProxy and leave its workload counters unchanged.
+
+Check `haproxy_backend_active_servers` for the application pool.
+The proxy can report the backend as up while only the refusal listener
+remains. Count sessions with `server="refusal"` separately. A connection
+to that listener alone cannot prove the client received its reply.
 
 The proxy makes one connection attempt. If a reply is lost, check `STAT`
 against the expected digest and offset before resuming the upload. A
@@ -110,7 +143,7 @@ scrape_configs:
 * If all routes disappear, check all scrape targets and the database
   primary and standby before reopening ingress. Keep the old primary
   fenced during recovery.
-* Compare `rate(haproxy_server_sessions_total{proxy="file_transfer"}[5m])`
+* Compare `rate(haproxy_server_sessions_total{server=~"c|go|rust",proxy="file_transfer"}[5m])`
   with client outcomes. TCP sessions include failed commands. The monitor
   reports the latest probe duration separately from client latency.
 

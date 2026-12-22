@@ -1,10 +1,13 @@
 """Check how late arrivals and missing backends affect a measurement."""
 
+import io
+import json
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from sustain import summary
-from traffic import sessions
+from sustain import classify, main, summary
+from traffic import CounterError, sessions
 
 
 class ScheduledLoad(unittest.TestCase):
@@ -27,6 +30,47 @@ class ScheduledLoad(unittest.TestCase):
         self.assertIsNone(summary(["queue_full"])["latency_ms"])
         with self.assertRaises(RuntimeError):
             summary([None])
+
+    def test_no_route_fails_even_with_a_permissive_reply_check(self):
+        with patch("sustain.request", return_value=b"ERR NOROUTE\n") as request:
+            outcome = classify(None, None, ("read", lambda _: True), 2**63)
+        request.assert_called_once()
+        report = summary([(outcome, "read", 0, 10)])
+        self.assertEqual(report["no_route"], 1)
+        self.assertEqual(report["ok"], 0)
+        self.assertNotEqual(report["ok"], report["attempted"])
+
+    def test_final_exporter_failure_keeps_the_failed_report(self):
+        args = [
+            "sustain",
+            "--proxy-metrics",
+            "9111",
+            "--port",
+            "9100",
+            "--accounts",
+            "unused",
+            "--seconds",
+            "1",
+            "--rate",
+            "1",
+        ]
+        counts = {"ok": 1, "sent": 1, "attempted": 1}
+        with (
+            patch("sys.argv", args),
+            patch("sustain.credentials"),
+            patch("sustain.workload"),
+            patch("sustain.measure", return_value=counts),
+            patch(
+                "sustain.session_snapshot",
+                side_effect=[("example", {}), CounterError("missing_refusal")],
+            ),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(main(), 1)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["metrics_error"], "final_missing_refusal")
+        self.assertEqual(report["ok"], 1)
+        self.assertNotIn("routed_sessions", report)
 
     def test_a_missing_counter_cannot_stand_in_for_zero_traffic(self):
         lines = [

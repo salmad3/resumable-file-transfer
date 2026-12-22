@@ -48,7 +48,8 @@ class Journal(fleet.Workflow):
             return
         receipt = "unverified"
         if re.fullmatch(
-            rb"ERR (AUTH|BAD|BUSY|FULL|EXISTS|MISSING|OFFSET|STALE|TAKEN)\n", reply
+            rb"ERR (AUTH|BAD|BUSY|NOROUTE|FULL|EXISTS|MISSING|OFFSET|STALE|TAKEN)\n",
+            reply,
         ):
             receipt = "refused"
         elif reply == b"ERR DIGEST\n":

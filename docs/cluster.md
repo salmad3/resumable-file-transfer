@@ -213,8 +213,10 @@ and reserve separate capacity for administrators and replication.
 
 Run `make verify-ingress` with the [client fallback](client-failover.md)
 dependencies installed. The drill freezes one monitor while NGINX still
-accepts connections. A read must cross to the healthy route. A write
-that loses its reply must stop with an unknown outcome.
+accepts connections. The proxy must refuse a write with `ERR NOROUTE`.
+A read must cross to the healthy route and find the key absent.
+The drill then stops the refusal listener as well. A write that loses
+its reply must stop with an unknown outcome.
 
 The drill then pauses standby replay and submits six writes from
 distinct tenants to each of the six servers. Both proxies must withdraw

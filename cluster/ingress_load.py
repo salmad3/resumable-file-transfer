@@ -273,7 +273,12 @@ def exercise(options, lab, resources, primary, survivor, keys):
         retired = primary.app
         if any(
             p.poll() is None
-            for p in (retired.proxy, retired.monitor, *retired.backends.values())
+            for p in (
+                retired.proxy,
+                retired.monitor,
+                retired.refusal,
+                *retired.backends.values(),
+            )
         ):
             raise RuntimeError("original stack still running")
 

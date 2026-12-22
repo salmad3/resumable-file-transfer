@@ -57,6 +57,8 @@ final report. Check `metrics_verified` before claiming coverage of all
 three servers. An external run without `--proxy-metrics` can verify
 client workflows alone.
 
+Use the [current proxy configuration](../ops/README.md). Both scrapes
+must include session counts for `c`, `go`, `rust` and `refusal`.
 If the initial scrape fails, the client sends no workload.
 If the last scrape fails, the report preserves client results, sets
 `passed` to false and explains the failure in `metrics_error`. A decrease
@@ -71,5 +73,11 @@ counts break down `failures.transport_or_io`. For example,
 `empty_reply` means the stream ended without a response, and
 `backend_io` means the client received `ERR IO`. Compare those counts
 with readiness and replication samples before assigning a cause.
+
+A complete `ERR NOROUTE` increments `failures.no_route`. Compare it with
+`refusal_sessions`, the number of connections HAProxy sent to its
+refusal listener. Even one such connection fails the route check. Only
+C, Go and Rust sessions count toward `routed_sessions`.
+
 Timeouts have separate counters. The client never retries a failed
 command, since a missing reply can hide a committed write.

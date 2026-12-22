@@ -170,7 +170,8 @@ class Clock:
 class Scheduling(unittest.TestCase):
     def trial(self, counters, late=0):
         options = SimpleNamespace(rate=2, seconds=1, workers=1, proxy_metrics=9999)
-        snapshot = {"c": 0, "go": 0, "rust": 0}
+        snapshot = {"c": 0, "go": 0, "rust": 0, "refusal": 0}
+        counters = {"refusal": 0, **counters}
         result = ("ok", [("step", 1)] * 3, 0, 3, 1)
         with (
             patch(
@@ -293,6 +294,7 @@ class Scheduling(unittest.TestCase):
 
     def test_rejections_and_unknown_outcomes_are_distinct(self):
         for reply, status in (
+            (b"ERR NOROUTE\n", "no_route"),
             (b"ERR BUSY\n", "rejected"),
             (b"ERR FULL\n", "quota"),
             (b"ERR IO\n", "transport_or_io"),

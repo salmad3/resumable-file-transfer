@@ -157,6 +157,7 @@ class WriterLoss(unittest.TestCase):
         for reply, certainty in (
             (b"OK PART 4099\n", "acknowledged"),
             (b"ERR FULL\n", "refused"),
+            (b"ERR NOROUTE\n", "refused"),
             (b"ERR BUSY\n", "refused"),
             (b"ERR IO\n", "unverified"),
             (b"OK ", "unverified"),

@@ -5,6 +5,7 @@ import select
 import socket
 import subprocess
 import sys
+import time
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
@@ -14,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "bench"))
 from support import ACCOUNTS, TOKEN, exchange, manifest_bytes  # noqa: E402
-from traffic import LANGUAGES, metric, scrape  # noqa: E402
+from traffic import LANGUAGES, metric, scrape, session_snapshot  # noqa: E402
 
 LIMIT = 128
 
@@ -51,7 +52,7 @@ class Stack:
     def __init__(self, lab, cleanup):
         self.lab = lab
         self.cleanup = cleanup
-        self.front, self.metrics, self.traffic, *nodes = ports(6)
+        self.front, self.metrics, self.traffic, self.refusal_port, *nodes = ports(7)
         self.ports = dict(zip(LANGUAGES, nodes, strict=True))
         self.backends = {}
         self.manifest = lab.base / "manifest"
@@ -98,6 +99,40 @@ class Stack:
     def healthy(self, lang):
         return scrape(self.metrics, "/ready/" + lang)[0] == 200
 
+    def start_refusal(self):
+        self.refusal = self.spawn(
+            sys.executable,
+            "-B",
+            "ops/refuse.py",
+            "--port",
+            str(self.refusal_port),
+            stdout=subprocess.PIPE,
+        )
+        ready(self.refusal, self.refusal_port)
+        self.check_refusal()
+
+    def check_refusal(self):
+        # Bypass HAProxy so this liveness check never adds an application
+        # or refusal session to the workload counters. No token is needed.
+        deadline = time.monotonic() + 1
+        expected = b"ERR NOROUTE\n"
+        reply = bytearray()
+        with socket.create_connection(
+            ("127.0.0.1", self.refusal_port), timeout=1
+        ) as sock:
+            sock.sendall(b"probe\n")
+            while len(reply) <= len(expected):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("refusal probe expired")
+                sock.settimeout(remaining)
+                block = sock.recv(len(expected) + 1 - len(reply))
+                if not block:
+                    break
+                reply.extend(block)
+        if reply != expected or time.monotonic() > deadline:
+            raise RuntimeError("invalid refusal probe")
+
     def start_routing(self, *, local_stream=False):
         flags = ["--metrics", str(self.metrics)]
         for name in LANGUAGES:
@@ -113,6 +148,7 @@ class Stack:
         )
         ready(self.monitor, self.metrics)
         wait_for(lambda: all(map(self.healthy, LANGUAGES)), "database readiness probes")
+        self.start_refusal()
         config = self.lab.base / "proxy.cfg"
         # Keep the controller's TCP port even when NGINX uses a Unix socket.
         self.stream = self.lab.base / "stream.sock" if local_stream else self.front
@@ -124,6 +160,8 @@ class Stack:
                     ROOT / "ops/proxy.py",
                     *(["--local-stream"] if local_stream else []),
                     *flags,
+                    "--refusal",
+                    str(self.refusal_port),
                     "--listen",
                     str(self.front),
                     "--prometheus",
@@ -135,12 +173,15 @@ class Stack:
             "haproxy", "-db", "-C", self.lab.base, "-f", config.resolve()
         )
         wait_for(self.all_routed, "HAProxy health checks")
+        session_snapshot(self.traffic)  # Verify all four counters before traffic.
 
     def routed(self, expected):
         # The proxy and monitor sample independently. Check both, including
         # the DOWN transition, before accepting another recovery.
         if self.proxy.poll() is not None:
             raise RuntimeError("proxy exited")
+        if self.refusal.poll() is not None:
+            raise RuntimeError("refusal listener exited")
         statuses = {lang: int(lang in expected) for lang in LANGUAGES}
         return metric(self.traffic, "status") == statuses and all(
             self.healthy(lang) == bool(up) for lang, up in statuses.items()

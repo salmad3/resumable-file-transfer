@@ -23,7 +23,7 @@ from time import perf_counter_ns
 
 import fleet_profile as profile
 from sustain import SECOND, distribution, remaining
-from traffic import CounterError, session_snapshot
+from traffic import CounterError, route_counts, session_snapshot
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_TENANTS = 65535  # Reserve a manifest row for the health probe.
@@ -217,6 +217,8 @@ class Workflow:
                     raise TimeoutError
                 if isinstance(reply, TimedReply):
                     samples.phases.append(reply.phases)
+                if reply == b"ERR NOROUTE\n":
+                    raise Refused("no_route")
                 if reply == b"ERR BUSY\n":
                     raise Refused("rejected")
                 if reply == b"ERR FULL\n":
@@ -673,18 +675,7 @@ def route_evidence(port, before, commands):
     except CounterError as error:
         return {"metrics_error": f"final_{error.reason}"}
 
-    initial_proxy, initial = before
-    if proxy != initial_proxy:
-        return {"metrics_error": "proxy_changed"}
-    routed = {name: after[name] - initial[name] for name in initial}
-    if min(routed.values()) < 0:
-        return {"metrics_error": "counter_reset"}
-    evidence = {"routed_sessions": routed}
-    if min(routed.values()) == 0:
-        evidence["metrics_error"] = "missing_route"
-    elif sum(routed.values()) != commands:
-        evidence["metrics_error"] = "session_mismatch"
-    return evidence
+    return route_counts(before, (proxy, after), commands)
 
 
 def local(options):

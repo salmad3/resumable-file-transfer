@@ -5,7 +5,7 @@ import re
 from decimal import Decimal, InvalidOperation
 
 LANGUAGES = ("c", "go", "rust")
-SERVER = re.compile(r'(?:\{|,)\s*server="(c|go|rust)"(?=\s*[,}])')
+SERVER = re.compile(r'(?:\{|,)\s*server="(c|go|rust|refusal)"(?=\s*[,}])')
 PROXY = re.compile(r'(?:\{|,)\s*proxy="([^"]*)"(?=\s*[,}])')
 SAMPLE = re.compile(r"[ \t]+([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)[ \t]*")
 
@@ -80,6 +80,7 @@ def _metric(port, name):
 def metric(port, name):
     try:
         _, counters = _metric(port, name)
+        counters.pop("refusal", None)
         return counters
     except CounterError:
         return {}
@@ -87,7 +88,7 @@ def metric(port, name):
 
 def _session_counts(port):
     proxy, counters = _metric(port, "sessions_total")
-    if set(counters) != set(LANGUAGES):
+    if not set(LANGUAGES).issubset(counters):
         raise CounterError("incomplete")
     return proxy, counters
 
@@ -95,12 +96,36 @@ def _session_counts(port):
 def sessions(port):
     """Return the language map for callers inspecting one scrape."""
     _, counters = _session_counts(port)
-    return counters
+    return {lang: counters[lang] for lang in LANGUAGES}
 
 
 def session_snapshot(port):
-    """Retain the proxy label when comparing two samples across a trial."""
+    """Scored trials require a labeled application pool and refusal server."""
     proxy, counters = _session_counts(port)
     if not proxy or not proxy.strip():
         raise CounterError("missing_proxy")
+    if "refusal" not in counters:
+        raise CounterError("missing_refusal")
     return proxy, counters
+
+
+def route_counts(before, final, commands):
+    """Reconcile complete workloads and individual commands by the same rules."""
+    proxy, after = final
+    initial_proxy, initial = before
+    if proxy != initial_proxy:
+        return {"metrics_error": "proxy_changed"}
+    routed = {name: after[name] - initial[name] for name in LANGUAGES}
+    refused = after["refusal"] - initial["refusal"]
+    if refused < 0 or min(routed.values()) < 0:
+        return {"metrics_error": "counter_reset"}
+    evidence = {"routed_sessions": routed, "refusal_sessions": refused}
+    # A refusal session never satisfies the application-session requirement,
+    # even if every command otherwise appears to have reached an application.
+    if refused:
+        evidence["metrics_error"] = "refusal_session"
+    elif min(routed.values()) == 0:
+        evidence["metrics_error"] = "missing_route"
+    elif sum(routed.values()) != commands:
+        evidence["metrics_error"] = "session_mismatch"
+    return evidence

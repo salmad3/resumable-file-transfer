@@ -6,7 +6,7 @@ BACKENDS = ("c", "go", "rust")
 def ports(parser, *, proxy=False):
     names = [*BACKENDS, "metrics"]
     if proxy:
-        names.extend(["listen", "prometheus"])
+        names.extend(["listen", "refusal", "prometheus"])
     for name in names:
         parser.add_argument(f"--{name}", type=int, required=name != "prometheus")
     args = parser.parse_args()
