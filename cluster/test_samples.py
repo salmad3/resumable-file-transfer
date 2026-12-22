@@ -161,7 +161,12 @@ class Samples(unittest.TestCase):
                 self.assertFalse(healthy("replication", current, 102, LIVE))
 
     def test_live_sampler_rejects_legacy_records(self):
-        app = SimpleNamespace(metrics=0, traffic=1)
+        app = SimpleNamespace(
+            metrics=0,
+            traffic=1,
+            refusal=SimpleNamespace(poll=lambda: None),
+            check_refusal=lambda: None,
+        )
         writer = SimpleNamespace(query=lambda sql: json.dumps(DB))
         with (
             tempfile.TemporaryDirectory() as tmp,
@@ -282,7 +287,12 @@ class Samples(unittest.TestCase):
                 self.assertEqual(row["value"], value)
 
     def test_final_read_catches_recovered_probe(self):
-        app = SimpleNamespace(metrics=0, traffic=1)
+        app = SimpleNamespace(
+            metrics=0,
+            traffic=1,
+            refusal=SimpleNamespace(poll=lambda: None),
+            check_refusal=lambda: None,
+        )
         clock = iter(range(100, 200))
         writer = SimpleNamespace(
             query=lambda sql: json.dumps(LIVE | {"db_time": next(clock)})
@@ -306,7 +316,12 @@ class Samples(unittest.TestCase):
             self.assertEqual(row["value"]["go"]["timeout"], 4)
 
     def test_observers_fail_independently(self):
-        app = SimpleNamespace(metrics=0, traffic=1)
+        app = SimpleNamespace(
+            metrics=0,
+            traffic=1,
+            refusal=SimpleNamespace(poll=lambda: None),
+            check_refusal=lambda: None,
+        )
         writer = SimpleNamespace(query=lambda sql: '{"db_time": NaN}')
         with (
             tempfile.TemporaryDirectory() as tmp,

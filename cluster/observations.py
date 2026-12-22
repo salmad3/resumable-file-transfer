@@ -139,8 +139,12 @@ def probes(port):
     return rows
 
 
-def routes(port):
-    status = metric(port, "status")
+def routes(app):
+    # HAProxy's no-check backup status cannot prove this process is alive.
+    if app.refusal.poll() is not None:
+        raise RuntimeError("refusal listener exited")
+    app.check_refusal()
+    status = metric(app.traffic, "status")
     if status.keys() != set(LANGUAGES):
         raise ValueError("incomplete backend status")
     return status
@@ -289,6 +293,8 @@ def healthy(source, value, now, previous=None):
 
 def record(path, read, done, source=None, baseline=None):
     previous = None
+    previous_write_ms = None
+    max_write_ms = 0.0
     count = errors = 0
     last = due = time.monotonic()
     gap = 0.0
@@ -302,6 +308,7 @@ def record(path, read, done, source=None, baseline=None):
                 "unix_time": time.time(),
                 "monotonic": start,
                 "late_ms": round((start - due) * 1000, 2),
+                "previous_write_ms": previous_write_ms,
             }
             try:
                 value = read()
@@ -319,7 +326,13 @@ def record(path, read, done, source=None, baseline=None):
             if "error" in row:
                 errors += 1
             row["duration_ms"] = round((time.monotonic() - start) * 1000, 2)
-            print(json.dumps(row, allow_nan=False), file=stream, flush=True)
+            # Report the write and flush on the next row so the measurement
+            # needs no second write. The maximum includes the final flush.
+            line = json.dumps(row, allow_nan=False)
+            write_start = time.monotonic()
+            print(line, file=stream, flush=True)
+            previous_write_ms = round((time.monotonic() - write_start) * 1000, 2)
+            max_write_ms = max(max_write_ms, previous_write_ms)
             count += 1
             if count == 1 and baseline is not None:
                 baseline.wait()
@@ -328,6 +341,7 @@ def record(path, read, done, source=None, baseline=None):
                     "samples": count,
                     "errors": errors,
                     "max_gap_s": max(gap, time.monotonic() - last),
+                    "max_write_ms": max_write_ms,
                 }
             due = max(due + 1, time.monotonic() + 0.1)
             # Take a final reading after the client drains, even if an
@@ -446,7 +460,7 @@ def observe(folder, writer, app, *, storage=None):
         sources = {
             "replication": replication,
             "probes": lambda: probes(app.metrics),
-            "routes": lambda: routes(app.traffic),
+            "routes": lambda: routes(app),
             "host": lambda: {"load": os.getloadavg()},
         }
         # Establish every counter baseline before the first command.

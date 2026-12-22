@@ -5,11 +5,12 @@ import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
+from itertools import chain, repeat
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from observations import complete, probes, record, routes
 from paired import Pair, PeerUnavailable, overlap
@@ -134,12 +135,44 @@ class Evidence(unittest.TestCase):
         done = Event()
         done.set()
         for gap, valid in ((2.5, True), (2.5004, False)):
-            with patch("observations.time.monotonic", side_effect=[0, gap, gap, gap]):
+            clock = chain([0], repeat(gap))
+            with patch("observations.time.monotonic", side_effect=clock):
                 summary = record(self.base / str(gap), lambda: {}, done)
             sources = dict.fromkeys(
                 ("host", "replication", "probes", "routes"), summary
             )
             self.assertEqual(complete(sources, 1), valid)
+
+    def test_slow_evidence_flush_counts_toward_the_gap(self):
+        now = 0.0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        stream = io.StringIO()
+        path = Mock()
+        path.open.return_value = nullcontext(stream)
+        done = Mock()
+        done.is_set.side_effect = [False, True]
+        done.wait.side_effect = advance
+        delays = iter([3.1, 3.5])
+        with (
+            patch("observations.time.monotonic", side_effect=lambda: now),
+            patch.object(stream, "flush", side_effect=lambda: advance(next(delays))),
+        ):
+            summary = record(path, lambda: {}, done)
+
+        first, last = map(json.loads, stream.getvalue().splitlines())
+        self.assertIsNone(first["previous_write_ms"])
+        self.assertEqual(first["duration_ms"], 0)
+        self.assertEqual(last["previous_write_ms"], 3100)
+        self.assertEqual(last["late_ms"], 0)
+        self.assertAlmostEqual(last["monotonic"] - first["monotonic"], 3.2)
+        self.assertEqual(summary["max_write_ms"], 3500)
+        self.assertAlmostEqual(summary["max_gap_s"], 3.5)
+        sources = dict.fromkeys(("host", "replication", "probes", "routes"), summary)
+        self.assertFalse(complete(sources, 1))
 
     def test_challenge_without_scenario_is_rejected(self):
         a = Pair(self.base, "transfer", scenario="ingress")
@@ -223,7 +256,20 @@ class Evidence(unittest.TestCase):
             patch("observations.metric", return_value={"go": 1}),
             self.assertRaises(ValueError),
         ):
-            routes(0)
+            app = Mock(traffic=0)
+            app.refusal.poll.return_value = None
+            routes(app)
+
+    def test_dead_refusal_listener_fails_the_route_sample(self):
+        app = Mock(traffic=0)
+        app.refusal.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "refusal listener exited"):
+            routes(app)
+
+        app.refusal.poll.return_value = None
+        app.check_refusal.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            routes(app)
 
     def test_redacted_failure(self):
         done = Event()
