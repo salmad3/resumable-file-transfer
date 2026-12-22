@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from lab import PORT, Lab, database, wait_for
+from lab import PORT, STREAM_WAL, Lab, database, wait_for
 from restore import Receipt, check_primary, check_refusal, fingerprint, identity, verify
 from scenario import SCHEMA
 from site_receipts import SiteChecks
@@ -145,8 +145,7 @@ def archive(app, base, wal, checks, journal):
             "pg_basebackup",
             "-D",
             base,
-            "-X",
-            "stream",
+            *STREAM_WAL,
             "-c",
             "fast",
             "--manifest-checksums=SHA256",

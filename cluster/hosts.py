@@ -8,17 +8,54 @@ from ipaddress import IPv4Address
 
 from fence import Plan, Refused, Replica, _position
 from lab import SCHEMA as SCHEMA_FILE
-from lab import check_access, wait_for
+from lab import STREAM_WAL, check_access, wait_for
 from scenario import SCHEMA
 from stack import LIMIT
 
 DATA = "/var/lib/postgresql/drill"
 BIN = "/usr/lib/postgresql/17/bin"
 
+BACKUP_WAL = shlex.join((*STREAM_WAL, "--verbose"))
 
-def backup_failure(stderr):
+
+def backup_log_offset(source):
+    # A reused sender PID can match an earlier backup. Record the byte
+    # boundary before the copy, without making log access a prerequisite.
+    try:
+        size = source.run('wc -c < "$PGDATA.log"', timeout=2)
+    except (OSError, subprocess.SubprocessError, Refused, UnicodeError):
+        return None
+    if isinstance(size, str) and re.fullmatch(r"[0-9]{1,18}", size):
+        return int(size)
+    return None
+
+
+def sender_timed_out(source, text, offset):
+    # The server logs a replication timeout but closes the connection without
+    # sending the reason. Its temporary slot identifies this backup's sender.
+    slots = re.findall(
+        r'^pg_basebackup: created temporary replication slot "pg_basebackup_([1-9][0-9]{0,9})"$',
+        text,
+        re.MULTILINE,
+    )
+    if source is None or offset is None or len(slots) != 1:
+        return False
+    marker = (
+        f"[{slots[0]}] LOG:  terminating walsender process due to replication timeout"
+    )
+    try:
+        # Keep the log on the guest. An unavailable log cannot establish cause.
+        probe = f'tail -c +{offset + 1} "$PGDATA.log" | grep -Fq "{marker}"'
+        return source.run(f"if {probe}; then echo yes; fi", timeout=2) == "yes"
+    except (OSError, subprocess.SubprocessError, Refused, UnicodeError):
+        return False
+
+
+def backup_failure(stderr, source=None, offset=None):
     # Expose only a bounded diagnosis. SSH arguments and arbitrary stderr
     # may include private paths or connection details.
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
     text = (stderr or "").lower()
     for reason in (
         "no space left on device",
@@ -29,9 +66,28 @@ def backup_failure(stderr):
         "no route to host",
         "authentication failed",
         "requested wal segment",
-        "could not read",
         "checksum verification failed",
         "input/output error",
+    ):
+        if reason in text:
+            return reason
+    if "terminating connection due to administrator command" in text:
+        return "connection terminated by administrator"
+    if any(
+        reason in text
+        for reason in (
+            "could not receive data from wal stream",
+            "could not send feedback packet",
+            "unexpected termination of replication stream",
+        )
+    ):
+        if sender_timed_out(source, text, offset):
+            return "WAL sender replication timeout"
+        return "WAL stream interrupted"
+    if "could not read copy data" in text or "copy stream ended before" in text:
+        return "COPY stream interrupted"
+    for reason in (
+        "could not read",
         "connection reset",
         "server closed the connection",
     ):
@@ -162,17 +218,18 @@ log_parameter_max_length_on_error = 0
                 'set -C; cat > "$PGDATA.pass"',
                 f"{source.ip}:5432:replication:{role}:{password}\n",
             )
+            offset = backup_log_offset(source)
             try:
                 self.run(
                     'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
-                    f'pg_basebackup {wal}-h {source.ip} -U {role} -w -D "$PGDATA" -X stream -c fast; '
+                    f'pg_basebackup {wal}-h {source.ip} -U {role} -w -D "$PGDATA" {BACKUP_WAL} -c fast; '
                     'touch "$PGDATA/standby.signal"',
                     timeout=300,
                 )
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"replica {self.name} seed timed out") from None
             except subprocess.CalledProcessError as error:
-                cause = backup_failure(error.stderr)
+                cause = backup_failure(error.stderr, source, offset)
                 raise RuntimeError(
                     f"replica {self.name} seed failed ({cause})"
                 ) from None

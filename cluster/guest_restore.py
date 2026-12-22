@@ -6,10 +6,11 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import population
-from hosts import DATA, Node, backup_failure
+from fence import Refused
+from hosts import BACKUP_WAL, DATA, Node, backup_failure, backup_log_offset
 from lab import wait_for
 from restore import Receipt, check_primary, check_refusal, identity, streaming
-from restore_checks import Checks
+from restore_checks import Checks, UnconfirmedWrite
 
 RESTORED = DATA + "_restored"
 
@@ -28,22 +29,32 @@ def verify(node, receipt):
     node.run('pg_verifybackup -q "$PGDATA"', timeout=300)
 
 
-def base_backup(store, writer_ip, max_rate):
+class BackupError(RuntimeError):
+    """A backup failure that contains only safe diagnostic labels."""
+
+
+def base_backup(store, writer, max_rate, offset=None):
     # Classify failures in the worker so every call to result() is safe to log.
     try:
         store.run(
             'unset PGOPTIONS; PGPASSFILE="$PGDATA.pass" PGCONNECT_TIMEOUT=4 '
-            f'pg_basebackup -w -h {writer_ip} -U repl_vault -D "$PGDATA" '
-            f"-c fast -X stream --max-rate={max_rate}M --manifest-checksums=SHA256",
+            f'pg_basebackup -w -h {writer.ip} -U repl_vault -D "$PGDATA" '
+            f"-c fast {BACKUP_WAL} --max-rate={max_rate}M --manifest-checksums=SHA256",
             timeout=300,
         )
     except subprocess.TimeoutExpired:
-        raise RuntimeError("guest backup timed out") from None
+        raise BackupError("guest backup timed out") from None
     except subprocess.CalledProcessError as error:
-        cause = backup_failure(error.stderr)
-        raise RuntimeError(
+        cause = backup_failure(error.stderr, writer, offset)
+        raise BackupError(
             f"guest backup failed (exit {error.returncode}, {cause})"
         ) from None
+    except Refused:
+        raise BackupError("guest backup identity check failed") from None
+    except OSError:
+        raise BackupError("guest backup transport error") from None
+    except UnicodeError:
+        raise BackupError("guest backup text conversion failed") from None
 
 
 def capture(writer, store, password, app, checks):
@@ -54,19 +65,36 @@ def capture(writer, store, password, app, checks):
         'set -C; cat > "$PGDATA.pass"',
         f"{writer.ip}:5432:replication:repl_vault:{password}\n",
     )
+    offset = backup_log_offset(writer)
     with ThreadPoolExecutor(1) as worker:
-        backup = worker.submit(base_backup, store, writer.ip, max_rate)
+        backup = worker.submit(base_backup, store, writer, max_rate, offset)
 
         def copying():
             if backup.done():
-                backup.result()
                 raise RuntimeError("backup ended before the concurrent write")
             return streaming(writer)
 
-        wait_for(copying, "guest backup did not start")
-        checks.during(app)
-        if not copying():
-            raise RuntimeError("backup finished before the concurrent write returned")
+        stage = "backup startup"
+        try:
+            wait_for(copying, "guest backup did not start")
+            stage = "concurrent write"
+            checks.during(app)
+            stage = "overlap check"
+            if backup.done():
+                raise RuntimeError("backup completed before the overlap check")
+            if not streaming(writer):
+                raise RuntimeError("backup no longer streaming at the overlap check")
+        except Exception as error:
+            # Shutdown alone would discard a simultaneous worker failure.
+            # Keep both stages visible without exposing the request or SSH output.
+            try:
+                backup.result()
+            except BackupError as failure:
+                detail = f"{stage} failed"
+                if isinstance(error, UnconfirmedWrite):
+                    detail = str(error)
+                raise BackupError(f"{detail} and {failure}") from None
+            raise
         backup.result()
     receipt = Receipt(system_id, digest(store), timeline)
     verify(store, receipt)

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -12,8 +13,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from lab import ENV, Lab, database, wait_for
-from restore_checks import Checks
+from lab import ENV, STREAM_WAL, Lab, database, wait_for
+from restore_checks import Checks, UnconfirmedWrite
 from scenario import SCHEMA
 from stack import LANGUAGES, LIMIT, running
 
@@ -56,14 +57,14 @@ def online_backup(app, target, checks):
             "pg_basebackup",
             "-D",
             target,
-            "-X",
-            "stream",
+            *STREAM_WAL,
             "-c",
             "fast",
             "--max-rate=8M",
             "--manifest-checksums=SHA256",
         ],
         env=writer.env,
+        start_new_session=True,
     ) as backup:
 
         def copying():
@@ -78,9 +79,17 @@ def online_backup(app, target, checks):
                 raise RuntimeError("backup finished before the write was acknowledged")
             if backup.wait(timeout=90):
                 raise RuntimeError("pg_basebackup failed")
+        except UnconfirmedWrite as error:
+            status = backup.poll()
+            state = "running at cleanup" if status is None else f"exited {status}"
+            raise AssertionError(f"{error}, pg_basebackup {state}") from None
         finally:
             if backup.poll() is None:
-                backup.kill()
+                # Stop the WAL receiver too, before the lab tears down its writer.
+                try:
+                    os.killpg(backup.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
     return Receipt(system_id, fingerprint(target), timeline)
 
 
@@ -279,4 +288,6 @@ def main():
 
 
 if __name__ == "__main__":
+    # Unwind the backup context if a supervisor stops the drill.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     main()

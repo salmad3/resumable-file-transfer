@@ -5,6 +5,19 @@ from stack import LANGUAGES
 from support import NEIGHBOR, OTHER
 
 
+class UnconfirmedWrite(AssertionError):
+    """Keep payloads and leases out of diagnostics, even on malformed replies."""
+
+    def __init__(self, phase, reply):
+        reason = {
+            b"": "empty reply",
+            b"ERR IO\n": "backend I/O",
+            b"ERR BUSY\n": "busy",
+            b"ERR NOROUTE\n": "no route",
+        }.get(reply, "unexpected reply")
+        super().__init__(f"{phase} write unconfirmed ({reason})")
+
+
 class Checks:
     table = "transfer.page"
     published = bytes(range(256)) * 513
@@ -19,32 +32,33 @@ class Checks:
 
     def seed(self, app):
         length = len(self.published)
-        assert (
-            app.request(
-                "c", f"PUT {key(self.published)} {length} 0 {length}", self.published
-            )
-            == f"OK DONE {length}\n".encode()
+        reply = app.request(
+            "c", f"PUT {key(self.published)} {length} 0 {length}", self.published
         )
+        if reply != f"OK DONE {length}\n".encode():
+            raise UnconfirmedWrite("seed", reply)
 
     def during(self, app):
-        assert (
-            app.request(
-                "go",
-                f"PUT {key(self.staged)} {len(self.staged)} 0 {self.offset}",
-                self.prefix,
-            )
-            == f"OK PART {self.offset}\n".encode()
+        reply = app.request(
+            "go",
+            f"PUT {key(self.staged)} {len(self.staged)} 0 {self.offset}",
+            self.prefix,
         )
+        if reply != f"OK PART {self.offset}\n".encode():
+            raise UnconfirmedWrite("concurrent", reply)
 
     def after(self, app):
         length = len(self.late)
-        assert (
-            app.request("rust", f"PUT {key(self.late)} {length} 0 {length}", self.late)
-            == f"OK DONE {length}\n".encode()
+        reply = app.request(
+            "rust", f"PUT {key(self.late)} {length} 0 {length}", self.late
         )
+        if reply != f"OK DONE {length}\n".encode():
+            raise UnconfirmedWrite("cutoff", reply)
         # Change the staged object too, so reconnecting to the source
         # could never satisfy the restore's offset check.
-        assert app.request("c", f"ABORT {key(self.staged)}") == b"OK\n"
+        reply = app.request("c", f"ABORT {key(self.staged)}")
+        if reply != b"OK\n":
+            raise UnconfirmedWrite("abort", reply)
 
     def objects(self, node):
         return node.query(
@@ -76,10 +90,9 @@ class Checks:
             command = f"PUT {digest} {length} {offset} {len(chunk)}"
             offset += len(chunk)
             state = "DONE" if offset == length else "PART"
-            assert (
-                app.request(lang, command, chunk, token=OTHER)
-                == f"OK {state} {offset}\n".encode()
-            )
+            reply = app.request(lang, command, chunk, token=OTHER)
+            if reply != f"OK {state} {offset}\n".encode():
+                raise UnconfirmedWrite("resume", reply)
         for lang in LANGUAGES:
             for blob in (self.published, self.staged):
                 read = f"GET {key(blob)} 0 {len(blob)}"

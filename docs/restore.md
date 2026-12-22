@@ -64,6 +64,17 @@ the recovered data over a local socket. It completes the offline checks,
 rotates the standby password and restarts C with the private listener.
 B joins from a fresh copy of C. Both old data directories stay offline.
 
+The backup's WAL receiver reports progress every second. The writer
+still disconnects a receiver after five seconds without a reply. When
+a stream breaks, the controller checks the writer log for a timeout
+on the sender that created the temporary replication slot. Without
+that match, a broken stream alone cannot establish a sender timeout.
+
+If the service write goes unconfirmed, the guest drill waits for
+the copy to finish or reach its existing 300-second limit. It reports
+both errors if the copy fails too. The native drill stops its local
+copy and WAL receiver on failure. Neither drill retries the write.
+
 The result records the database size and the backup rate limit.
 `restore_and_check_ms` here starts after both instances stop. It includes
 retrieval and the wait for healthy routes. The client and backup share

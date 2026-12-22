@@ -10,6 +10,9 @@ from pathlib import Path
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 PORT = "5432"
+# Give the WAL sender regular progress even during a long copy. The VM
+# drills allow five seconds of silence, less than the default report interval.
+STREAM_WAL = ("-X", "stream", "--status-interval=1")
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("PG")}
 ADMIN = dict(
     ENV,
@@ -93,8 +96,7 @@ class Node:
                 source.path,
                 "-D",
                 self.data,
-                "-X",
-                "stream",
+                *STREAM_WAL,
                 "-c",
                 "fast",
             )
