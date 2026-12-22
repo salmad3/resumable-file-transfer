@@ -126,6 +126,79 @@ Monitoring ended 0.99 seconds before the last client exited in
 `idle-8` and 0.34 seconds early in `idle-9`. Both runs had already
 failed the workload checks.
 
+## A backup timeout under a controlled pause
+
+The file backup in `idle-7` was still streaming when the concurrent
+write finished. Its error output did not survive. We tested one way
+a copy can fail at that point by pausing only the WAL receiver in
+`pg_basebackup`. The writer disconnects a receiver after five seconds
+without feedback. The writer can request a reply before the default
+ten-second reporting interval expires.
+
+In a disposable PostgreSQL 17.12 guest, we paused the receiver for
+3.2 seconds about 2.25 seconds into streaming. We used the file and
+directory copy limits of 64 and 8 MiB/s respectively. For each service,
+the sender timed out in all three trials with the default interval.
+With one-second feedback, all three copies passed `pg_verifybackup`.
+Both settings passed without a pause. In one further test per service,
+a 5.55-second pause still caused a timeout with one-second feedback.
+
+Each test included a concurrent insert. These checks isolate a timeout
+during a physical copy. They cannot identify the lost error in `idle-7`
+or establish that a restored service can serve traffic.
+
+## Where the replies went
+
+In `idle-8`, both proxies withdrew all three servers around the same
+time. The gap between commands and application sessions matched the
+empty replies on each service. The five `ERR IO` replies came from
+commands that reached a server. The totals point to a loss at the
+proxy, but they cannot establish the outcome of any individual write.
+
+| Service | Commands | Application sessions | Empty replies | `ERR IO` |
+| --- | ---: | ---: | ---: | ---: |
+| Files | 95,434 | 95,408 | 26 | 4 |
+| Directory | 130,149 | 130,099 | 50 | 1 |
+
+To isolate the routing decision, we paused standby replay and waited for
+all application routes to close. On the original TLS path, 160 commands
+produced 141 empty replies and 19 broken pipes. HAProxy opened no
+application sessions.
+
+The [proxy](../ops/README.md) now directs those requests to a listener
+that can only return `ERR NOROUTE`. We tested both services with replay
+paused and again with the servers stopped, using TCP and Unix sockets
+between NGINX and HAProxy. Each case sent 40 commands per second for
+two seconds. All 640 received explicit refusals. No command reached an
+application, and recovery checks found no unintended writes.
+
+The benchmark counts each refusal as a failure. A request already in
+flight can still lose its reply. Run `make verify-ingress` to check how
+the [client](client-failover.md) handles both outcomes.
+
+## A separate transfer run
+
+In a later four-guest run, the file service completed 10,538 of 12,000
+workflows. All 84,833 issued commands received replies. Full queues
+cost 1,454 starts and eight more missed the scheduling deadline.
+The run failed and the controller skipped restore. Native recovery
+tests overlapped the start of the workload on the same Mac, so the
+run cannot establish the capacity of an idle host.
+
+## Failures in the local recovery drills
+
+During separate tests on a busy Mac, one file restore stopped when the
+concurrent write did not return the expected upload offset. One file
+ingress test failed while checking the writes after replay resumed.
+In a directory test, at least one direct write during a replay pause
+did not return the expected `ERR IO`. Those writes bypassed HAProxy.
+
+The old assertions discarded the reply categories. A later pass
+cannot explain any of these failures. When a reply check fails, the
+drills now report its stage and category without logging the reply.
+The [ingress test](cluster.md) still requires all 36 replies during
+the pause and verifies every write after recovery.
+
 ## Where progress slowed
 
 The [previous trial](isolation.md#why-the-clients-missed-11199-starts)
@@ -251,6 +324,14 @@ was doing.
 | `disk-b.jsonl`, `disk-c.jsonl` | Separate root and WAL write and flush counters on writer B and standby C |
 | `probes.jsonl` | Authenticated operations outside the client queues |
 | `client.log` | Outstanding workflows, missed starts and failures after admission |
+
+Each host, replication, probe and route sample records the time spent
+writing and flushing the previous observation in `previous_write_ms`.
+The first sample has no preceding write. The summary's `max_write_ms`
+also covers the last flush. Flushing the stream hands data to the
+operating system. Confirm durability separately. Compare the write
+time with the read duration and the gap between samples. The same
+2.5-second gap limit applies.
 
 Compare each standby position with its own previous value. The
 receiver and replay process can advance between reads within a row.

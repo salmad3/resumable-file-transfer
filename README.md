@@ -97,7 +97,10 @@ missed starts across both clients.
 
 In trial 7 both clients finished, but the file backup failed before
 restore. The cause remains unknown. In trial 8 the file client received
-26 empty replies. The traces cannot tell us which writes committed.
+26 empty replies. [Fault tests](docs/replication-waits.md#where-the-replies-went)
+reproduced the symptom when all routes closed. The logs cannot
+establish which writes committed. A complete `ERR NOROUTE` now
+identifies a command that never reached an application server.
 
 Performance across independent hosts remains unverified. The separate
 [writer loss test](docs/under-load.md#abrupt-writer-loss-during-traffic)
