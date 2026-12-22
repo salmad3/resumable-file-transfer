@@ -55,6 +55,7 @@ Only a response that declares a byte count has a body. Read it in full.
 | --- | --- |
 | `ERR BAD` | Check the header, decimal fields, argument count and any declared body length. |
 | `ERR AUTH` | Check the key file, target shard and last restart. |
+| `ERR NOROUTE` | No application received this command. Check the proxy’s active servers and readiness probes. |
 | `ERR BUSY` | Reduce concurrency. Delay retries with jitter and a finite retry budget. |
 | `ERR FULL` | The tenant reached its quota. Resolve capacity before resubmitting. |
 | `ERR IO`, reset, timeout or lost reply | Reconcile the operation before retrying. A state change can outlive the connection. |

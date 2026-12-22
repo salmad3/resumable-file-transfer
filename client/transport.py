@@ -161,8 +161,11 @@ class Transport:
                     and (not isinstance(exc, ServerError) or exc.code == "IO")
                 ):
                     exc.outcome_unknown = True
-                if isinstance(exc, ssl.SSLCertVerificationError) or not isinstance(
-                    exc, (OSError, IncompleteReply)
+                # Only the proxy can report a refusal before dispatch.
+                # Keep the same read budget and never resend a started write.
+                no_route = isinstance(exc, ServerError) and exc.code == "NOROUTE"
+                if isinstance(exc, ssl.SSLCertVerificationError) or not (
+                    no_route or isinstance(exc, (OSError, IncompleteReply))
                 ):
                     raise
                 if not last:
@@ -223,6 +226,12 @@ def read_header(sock: socket.socket, deadline: float) -> tuple[str, bytearray]:
     header = line.decode("ascii")
     error = re.fullmatch(r"ERR ([A-Z]{1,16})", header)
     if error:
+        if error[1] == "NOROUTE":
+            # This is the only explicit refusal that permits a read to move
+            # to another ingress. Require exactly one line and a clean end.
+            sock.settimeout(remaining(deadline))
+            if body or sock.recv(1):
+                raise ProtocolError("trailing data after route refusal")
         raise ServerError(error[1])
     return header, body
 

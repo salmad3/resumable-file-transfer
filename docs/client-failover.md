@@ -30,9 +30,10 @@ use whatever remains. Each chunk starts a fresh command.
 - If the first connection fails before sending, the client can send the
   command through the second proxy. Once it starts a write, it allows
   the full remaining budget for acknowledgment and never replays it.
-- If a `STAT` or `GET` reply is lost, the client can repeat the read once.
-  It discards a truncated chunk and requests the same offset. A server
-  error, malformed header or digest mismatch never triggers failover.
+- The client can repeat a `STAT` or `GET` once after a lost reply or an
+  explicit `ERR NOROUTE` from the proxy. It discards a truncated chunk
+  and requests the same offset. Other server errors, malformed headers
+  and digest mismatches stop the operation.
 - The client prefers the other route on its next command after a transport
   failure on the first. A new CLI invocation starts with `--host`.
 
