@@ -181,9 +181,20 @@ the [client](client-failover.md) handles both outcomes.
 In a later four-guest run, the file service completed 10,538 of 12,000
 workflows. All 84,833 issued commands received replies. Full queues
 cost 1,454 starts and eight more missed the scheduling deadline.
-The run failed and the controller skipped restore. Native recovery
-tests overlapped the start of the workload on the same Mac, so the
-run cannot establish the capacity of an idle host.
+The controller skipped restore. Native recovery tests overlapped the
+start of the run. In the first minute, 38 of 60 samples showed all
+32 slots occupied. By 90 seconds the client had missed 1,303 starts.
+
+In the final 210 seconds, the client missed 159 starts across 11
+one-second intervals. We divided the writer’s WAL sync time by its
+sync count in each interval. The median was 10.11 ms per sync in
+intervals with misses and 1.60 ms in those without. One interval
+reached 11.38 ms per sync without missing a start.
+
+The first sample of the standby’s WAL receiver ended with an
+unexpected end of file. That error also failed the observation
+check. Its cause remains unknown. The overlap with other tests
+leaves the capacity of an idle host unresolved.
 
 ## Failures in the local recovery drills
 
