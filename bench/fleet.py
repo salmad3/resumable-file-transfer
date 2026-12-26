@@ -301,10 +301,23 @@ class Totals:
         }
 
     def report(self, *, detail=False):
+        # Pair durations before taking percentiles. Only the drained report
+        # needs this calculation, so it never holds up the next arrival.
+        active = array(
+            "Q",
+            (
+                elapsed - lag
+                for elapsed, lag in zip(self.latency, self.lag, strict=True)
+            ),
+        )
+        worker = distribution(active)
+        if worker is not None:
+            worker["mean"] = round(sum(active) / len(active) / 1e6, 3)
         result = {
             **self.counts(),
             "workflow_ms": distribution(self.latency),
             "dispatch_ms": distribution(self.lag),
+            "worker_ms": worker,
         }
         if self.phases["connect"]:
             result["timed_replies"] = len(self.phases["connect"])
@@ -540,9 +553,7 @@ def run_schedule(options, worker, total, intervals, progress, scheduler):
     collection = array("Q")
     misses = {}
 
-    def collect(future):
-        result = future.result()
-        index = pending.pop(future)
+    def record(index, result):
         for bucket in (total, intervals[index // (WINDOW * options.rate)]):
             bucket.record(index % len(keys), result)
 
@@ -564,19 +575,26 @@ def run_schedule(options, worker, total, intervals, progress, scheduler):
                 due = start + i * SECOND // options.rate
                 while (delay := due - time.monotonic_ns()) > 0:
                     time.sleep(delay / SECOND)
-                for future in tuple(pending):
-                    if future.done():
-                        collect(future)
-                reason = None
-                lag = time.monotonic_ns() - due
-                if lag > 50_000_000:
-                    reason = "scheduler_late"
-                elif len(pending) >= 2 * options.workers:
-                    reason = "queue_full"
-                else:
-                    pending[pool.submit(worker.run, i, due)] = i
-                # Both timestamps already participate in the scheduler.
-                # Reuse them without moving the admission decision.
+                # Check worker errors and reclaim only finished slots before
+                # admission. Tally the batch after dispatch, before publishing
+                # counts. Any overrun is charged to the next fixed arrival.
+                ready = []
+                try:
+                    for future in tuple(pending):
+                        if future.done():
+                            result = future.result()
+                            ready.append((pending.pop(future), result))
+                    reason = None
+                    lag = time.monotonic_ns() - due
+                    if lag > 50_000_000:
+                        reason = "scheduler_late"
+                    elif len(pending) >= 2 * options.workers:
+                        reason = "queue_full"
+                    else:
+                        pending[pool.submit(worker.run, i, due)] = i
+                finally:
+                    for index, result in ready:
+                        record(index, result)
                 arrivals.append(lag)
                 wakeups.append(-delay)
                 collection.append(lag + delay)
@@ -594,7 +612,8 @@ def run_schedule(options, worker, total, intervals, progress, scheduler):
                 # Account for this arrival before writing a checkpoint.
                 progress.emit("running", len(pending))
             for future in progress.drain(pending):
-                collect(future)
+                result = future.result()
+                record(pending.pop(future), result)
             affinity = None
             if scheduler is not None:
                 try:

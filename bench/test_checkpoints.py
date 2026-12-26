@@ -56,6 +56,28 @@ class Clock:
         self.now += round(seconds * fleet.SECOND)
 
 
+class WorkerTimeTests(unittest.TestCase):
+    def test_worker_time_pairs_each_result_before_aggregation(self):
+        totals = fleet.Totals()
+        totals.outcomes["queue_full"] += 1
+        self.assertIsNone(totals.report()["worker_ms"])
+        # Longest dispatch, shortest work. The dropped slot never ran.
+        for i, (status, lag, elapsed) in enumerate(
+            [("ok", 19, 20), ("timeout", 0, 15), ("ok", 2, 10)]
+        ):
+            totals.record(i, (status, [], lag * 10**6, elapsed * 10**6, 0))
+        report = totals.report()
+        self.assertEqual(report["scheduled"], 4)
+        self.assertEqual(report["completed"], 3)
+        self.assertEqual(report["workflow_ms"]["p50"], 15)
+        self.assertEqual(report["dispatch_ms"]["p50"], 2)
+        self.assertEqual(
+            report["worker_ms"],
+            {"p50": 8, "p95": 15, "p99": 15, "max": 15, "mean": 8},
+        )
+        self.assertNotIn("worker_ms", totals.counts())
+
+
 class CheckpointTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -484,6 +506,61 @@ class CheckpointTests(unittest.TestCase):
         )
         self.assertTrue(report["passed"])
         self.assertEqual(report["routed_sessions"], {"c": 1, "go": 2, "rust": 3})
+
+    def test_slow_accounting_cannot_move_the_next_deadline(self):
+        clock, pool = Clock(), Mock()
+        self.options.rate = 4
+        self.options.seconds = 2
+        self.options.proxy_metrics = None
+        submitted = []
+        recorded = fleet.Totals.record
+
+        def submit(_run, index, due):
+            submitted.append((index, due, clock.now))
+            job = Mock()
+            job.done.return_value = True
+            job.result.return_value = SUCCESS
+            return job
+
+        def slow_once(totals, tenant, result):
+            if clock.now == 750_000_000:
+                clock.now += 300_000_001
+            recorded(totals, tenant, result)
+
+        pool.submit.side_effect = submit
+        with (
+            patch("fleet.time", clock),
+            patch("fleet.prepare_workers"),
+            patch.object(fleet.Totals, "record", slow_once),
+            patch("fleet.wait", side_effect=lambda jobs, **kw: (set(jobs), set())),
+            patch(
+                "fleet.ThreadPoolExecutor",
+                side_effect=[fleet.ThreadPoolExecutor(1), nullcontext(pool)],
+            ),
+        ):
+            report = fleet.measure(self.options, None, KEYS)
+        self.assertEqual(
+            submitted,
+            [(i, i * 250_000_000, i * 250_000_000) for i in range(8) if i != 4],
+        )
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["scheduled"], 8)
+        self.assertEqual(report["ok"], 7)
+        self.assertEqual(report["failures"], {"scheduler_late": 1})
+        miss = report["first_miss"]["scheduler_late"]
+        self.assertEqual(miss["index"], 4)
+        self.assertEqual(miss["wake_lag_ns"], 50_000_001)
+        rows = records(self.path)
+        self.assertEqual(
+            [r["phase"] for r in rows], ["start", "running", "drained", "final"]
+        )
+        self.assertEqual(
+            (rows[1]["completed"], rows[1]["pending"], rows[1]["scheduled"]), (3, 1, 4)
+        )
+        for row in rows:
+            self.assertEqual(
+                row["completed"] + row["pending"] + row["dropped"], row["scheduled"]
+            )
 
     def test_queue_drops_and_hung_drain(self):
         clock = Clock()

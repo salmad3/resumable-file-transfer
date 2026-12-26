@@ -99,10 +99,16 @@ time until a worker started. A full queue can reject an on-time arrival.
 
 For each slot, `wake_lag_ms` measures the delay before the scheduler
 checks completed work. It includes any overrun from the previous slot.
-Then `collection_ms` covers the scan and accounting up to the admission
-decision. Both contribute to the 50 ms limit. For the first miss, the
-report gives both durations in nanoseconds. Use these paired values
-when diagnosing an individual miss. Percentiles cannot be added.
+Then `collection_ms` covers scanning the queue, checking worker results
+and releasing finished slots. Both delays count toward the 50 ms limit.
+For the first miss, the report gives the paired values in nanoseconds.
+
+The scheduler now submits eligible work before adding the collected
+results to the totals and interval reports. It finishes that accounting
+before the next checkpoint. If accounting runs past the next fixed
+arrival, the overrun appears in the next wake delay. Older runs included
+accounting in `collection_ms`. Compare overall arrival delays across
+versions.
 
 ## Interpret a run
 

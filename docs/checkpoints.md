@@ -65,6 +65,25 @@ If the last scrape fails, the report preserves client results, sets
 in a counter invalidates the run. Keep the exporter dedicated to the
 trial because unrelated sessions can also invalidate the comparison.
 
+## Separate dispatch from work
+
+The client measures `workflow_ms` from the scheduled arrival and
+`dispatch_ms` from that same arrival until a worker starts. After the
+pool drains, it subtracts dispatch from each matching workflow before
+computing the mean and percentiles in `worker_ms`. This time includes
+network and database waits. Subtracting two percentiles would mix
+different workflows.
+
+The full report and each 30-second interval include completed attempts,
+even when the operation failed. Each interval groups attempts by their
+scheduled arrival. A dropped slot never occupied a worker. If every
+slot dropped, `worker_ms` is null.
+
+At 40 workflows per second, 16 workers can sustain a mean of at most
+400 ms per workflow over time. A short burst can still fill the queue
+even when the overall mean is lower. Check `queue_full`, `scheduler_late`
+and the number pending alongside the timing distributions.
+
 ## Locate failures
 
 Use `failed_steps` to identify where workflows ended. The `io_causes`
