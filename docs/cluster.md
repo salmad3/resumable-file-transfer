@@ -218,11 +218,14 @@ A read must cross to the healthy route and find the key absent.
 The drill then stops the refusal listener as well. A write that loses
 its reply must stop with an unknown outcome.
 
-The drill then pauses standby replay and submits six writes from
-distinct tenants to each of the six servers. Both proxies must withdraw
-all routes. The controller samples the service login's connection count
-every half second and rejects a sample at the 96-session ceiling. After
-replay resumes, it checks all 36 writes without resubmitting them.
+Before pausing standby replay, the controller checks that each test
+object is absent and starts all 36 clients. After the pause takes
+effect, each server receives six writes for distinct tenants. Both
+proxies must withdraw all routes. Every half second the controller
+checks the 96-session ceiling. It must see all 36 tenant writes waiting
+for replication at once. Exclusive tenant locks distinguish the writes
+from readiness probes. Every write must return `ERR IO`. After replay
+resumes, the controller verifies each write without resubmitting it.
 
 Finally it stops the first stack between commands. Through the remaining
 route, the client resumes at byte offset 65,535 and verifies

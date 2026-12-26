@@ -12,7 +12,7 @@ from pathlib import Path
 from threading import Event
 from unittest.mock import Mock, patch
 
-from ingress import check_stalled_replies, verify_stalled_writes
+from ingress import check_stalled_replies, stalled_writes, verify_stalled_writes
 from ingress_load import (
     LANGUAGES,
     PREFIX,
@@ -38,6 +38,77 @@ class StalledWrites(unittest.TestCase):
         self.assertNotIn("OK ", str(failure.exception))
         self.assertNotIn("DONE", str(failure.exception))
 
+    def test_probe_waiters_cannot_replace_a_write(self):
+        app = Mock()
+        app.request.return_value = b"OK DONE 9\n"
+        with self.assertRaisesRegex(AssertionError, "only 35 of 36 tenant writes"):
+            verify_stalled_writes(app, list(range(36)), 35)
+        self.assertEqual(app.request.call_count, 36)
+
+    def test_preflight_failure_never_pauses_or_writes(self):
+        lab, first, second = Mock(), Mock(), Mock()
+        first.accounts.read_text.return_value = "\n".join(
+            f"tenant{i}" for i in range(36)
+        )
+        first.request.return_value = second.request.return_value = b"ERR IO\n"
+        with self.assertRaisesRegex(AssertionError, "precondition failed.*backend_io"):
+            stalled_writes(lab, first, second)
+        lab.b.query.assert_not_called()
+        for app in (first, second):
+            for call in app.request.call_args_list:
+                self.assertTrue(call.args[1].startswith(("STAT ", "LOOKUP ")))
+
+    def test_stall_setup_reports_transport_without_raw_reply(self):
+        lab, first, second = Mock(), Mock(), Mock()
+        first.accounts.read_text.return_value = "\n".join(
+            f"tenant{i}" for i in range(36)
+        )
+        first.request.side_effect = second.request.side_effect = OSError("private")
+        with self.assertRaisesRegex(AssertionError, "precondition failed.*transport"):
+            stalled_writes(lab, first, second)
+        lab.b.query.assert_not_called()
+
+    def test_pause_failure_reaches_controller_and_releases_no_writes(self):
+        lab, first, second = Mock(), Mock(), Mock()
+        first.accounts.read_text.return_value = "\n".join(
+            f"tenant{i}" for i in range(36)
+        )
+        first.request.return_value = second.request.return_value = b"ERR MISSING\n"
+        lab.b.query.side_effect = TimeoutError("pause failed")
+        with self.assertRaisesRegex(TimeoutError, "pause failed"):
+            stalled_writes(lab, first, second)
+        self.assertEqual(first.request.call_count + second.request.call_count, 36)
+
+    def test_all_clients_are_ready_before_replay_stops(self):
+        lab, first, second = Mock(), Mock(), Mock()
+        tokens = [f"tenant{i}" for i in range(36)]
+        first.accounts.read_text.return_value = "\n".join(tokens)
+        lab.a.query.return_value = "57|36"
+        ready, sent = [], []
+        paused = Event()
+
+        def request(lang, command, *args, token):
+            if command.startswith(("STAT ", "LOOKUP ")):
+                self.assertFalse(paused.is_set())
+                ready.append(token)
+                return b"ERR MISSING\n"
+            self.assertTrue(paused.is_set())
+            sent.append(token)
+            return b"ERR IO\n"
+
+        def replay(sql):
+            if "pg_wal_replay_pause()" in sql:
+                self.assertCountEqual(ready, tokens)
+                paused.set()
+            return "paused"
+
+        first.request.side_effect = second.request.side_effect = request
+        lab.b.query.side_effect = replay
+        with patch("ingress.all_down", return_value=True), patch("ingress.time.sleep"):
+            self.assertEqual(stalled_writes(lab, first, second), (tokens, 57, 36))
+        self.assertCountEqual(sent, tokens)
+        self.assertEqual(lab.a.query.call_count, 12)
+
     def test_all_stalled_replies_must_be_backend_errors(self):
         pending = [Mock() for _ in range(4)]
         pending[0].result.return_value = b""
@@ -61,7 +132,7 @@ class StalledWrites(unittest.TestCase):
         tokens = ["first", "second", "third"]
         app.request.side_effect = [expected, b"ERR MISSING\n", expected]
         with self.assertRaisesRegex(AssertionError, "'missing': 1"):
-            verify_stalled_writes(app, tokens)
+            verify_stalled_writes(app, tokens, len(tokens))
         self.assertEqual(
             [c.kwargs["token"] for c in app.request.call_args_list], tokens
         )
@@ -78,7 +149,7 @@ class StalledWrites(unittest.TestCase):
             b"private",
         ]
         with self.assertRaises(AssertionError) as failure:
-            verify_stalled_writes(app, [f"private{i}" for i in range(7)])
+            verify_stalled_writes(app, [f"private{i}" for i in range(7)], 7)
         self.assertEqual(app.request.call_count, 7)
         self.assertNotIn("private", str(failure.exception))
         for reason in (

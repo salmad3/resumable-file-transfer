@@ -9,6 +9,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from threading import Barrier
 from types import SimpleNamespace
 
 from lab import database, wait_for
@@ -150,11 +151,15 @@ def check_stalled_replies(pending):
         raise AssertionError(f"expected ERR IO during replay pause {dict(failures)}")
 
 
-def verify_stalled_writes(app, tokens):
+def stalled_read():
+    digest = hashlib.sha256(b"uncertain").hexdigest()
+    return f"STAT {digest}"
+
+
+def verify_stalled_writes(app, tokens, waiters):
     # A failed read and a missing mutation require different investigations.
     # Query every tenant exactly once and never include keys or arbitrary replies.
-    digest = hashlib.sha256(b"uncertain").hexdigest()
-    command = f"STAT {digest}"
+    command = stalled_read()
     failures = Counter()
     for token in tokens:
         try:
@@ -165,25 +170,87 @@ def verify_stalled_writes(app, tokens):
         if reply == b"OK DONE 9\n":
             continue
         failures[reply_category(reply)] += 1
+    if waiters != len(tokens):
+        raise AssertionError(
+            f"only {waiters} of {len(tokens)} tenant writes observed in SyncRep"
+            f" at once, read failures {dict(failures)}"
+        )
     if failures:
         raise AssertionError(f"stalled write verification failed {dict(failures)}")
 
 
+# Readiness probes use the same login and wait for replay too. Match
+# each exclusive tenant lock to its own waiting database session. The
+# two halves of a bigint advisory key occupy classid and objid.
+STALL_SAMPLE = f"""
+WITH expected AS (
+    SELECT hashtextextended('{SCHEMA}/work' || n, 0) AS key
+    FROM generate_series(0, 35) AS n
+), clients AS (
+    SELECT pid, wait_event, datname FROM pg_stat_activity WHERE usename = 'service'
+)
+SELECT (SELECT count(*) FROM clients), count(DISTINCT expected.key)
+FROM expected
+JOIN pg_locks l ON l.classid::bigint = ((expected.key >> 32) & 4294967295)
+               AND l.objid::bigint = (expected.key & 4294967295)
+JOIN clients USING (pid)
+WHERE datname = current_database() AND wait_event = 'SyncRep'
+  AND locktype = 'advisory'
+  AND mode = 'ExclusiveLock' AND objsubid = 1 AND granted
+"""
+
+
 def stalled_writes(lab, active, survivor):
-    # Six distinct tenants on each server. No two requests contend for
-    # the same tenant lock. Leave two workers per server for probes.
+    # Stack lists work0 through work35 first in each accounts file.
+    # Six distinct tenants per server leave two workers for probes.
     tokens = active.accounts.read_text().splitlines()[:36]
-    assert len(set(tokens)) == 36
+    assert len(tokens) == len(set(tokens)) == 36
+
+    def pause():
+        lab.b.query("SELECT pg_wal_replay_pause()")
+        wait_for(
+            lambda: lab.b.query("SELECT pg_get_wal_replay_pause_state()") == "paused",
+            "pause",
+        )
+
+    targets = [
+        ((active, survivor)[i % 2], LANGUAGES[i % len(LANGUAGES)], token)
+        for i, token in enumerate(tokens)
+    ]
+    ready = Barrier(len(tokens) + 1, timeout=5)
+    release = Barrier(len(tokens) + 1, timeout=5)
+
+    def submit(app, lang, token):
+        ready.wait()
+        release.wait()
+        return app.request(lang, *write(), token=token)
+
     with ThreadPoolExecutor(len(tokens)) as pool:
-        pending = [
-            pool.submit(
-                (active, survivor)[i % 2].request,
-                LANGUAGES[i % len(LANGUAGES)],
-                *write(),
-                token=token,
-            )
-            for i, token in enumerate(tokens)
+        # Verify the empty fixture and exercise each backend before the
+        # pause. The barrier releases the writes only after replay stops.
+        before = [
+            pool.submit(app.request, lang, stalled_read(), token=token)
+            for app, lang, token in targets
         ]
+        for future in before:
+            try:
+                reply = future.result()
+            except OSError:
+                raise AssertionError(
+                    "stalled write precondition failed: transport"
+                ) from None
+            if reply != b"ERR MISSING\n":
+                raise AssertionError(
+                    f"stalled write precondition failed: {reply_category(reply)}"
+                )
+        pending = [pool.submit(submit, *target) for target in targets]
+        try:
+            ready.wait()
+            pause()
+            release.wait()
+        except BaseException:
+            release.abort()
+            raise
         wait_for(
             lambda: active.routed([]) and survivor.routed([]),
             "stalled standby still serving",
@@ -191,18 +258,13 @@ def stalled_writes(lab, active, survivor):
         peak = 0
         waits = 0
         for _ in range(12):
-            row = lab.a.query("""SELECT count(*), count(*) FILTER (WHERE wait_event='SyncRep')
-                    FROM pg_stat_activity WHERE usename='service'""")
+            row = lab.a.query(STALL_SAMPLE)
             used, waiting = map(int, row.split("|"))
             peak = max(peak, used)
             waits = max(waits, waiting)
             assert used < 96 and all_down(active) and all_down(survivor)
             time.sleep(0.5)
         check_stalled_replies(pending)
-        if waits < len(tokens):
-            raise AssertionError(
-                f"only {waits} replication waiters during replay pause"
-            )
     return tokens, peak, waits
 
 
@@ -277,12 +339,7 @@ def check(lab, first, second):
     wait_for(active.all_routed, "first ingress did not recover")
 
     # A shared durability failure must suppress *both* paths.
-    lab.b.query("SELECT pg_wal_replay_pause()")
     try:
-        wait_for(
-            lambda: lab.b.query("SELECT pg_get_wal_replay_pause_state()") == "paused",
-            "pause",
-        )
         tokens, peak_sessions, waits = stalled_writes(lab, active, survivor)
     finally:
         lab.b.query("SELECT pg_wal_replay_resume()")
@@ -292,7 +349,7 @@ def check(lab, first, second):
     before = sessions(survivor.traffic)
     # Every reply was uncertain. Resolve each operation on the original
     # writer after the link heals, without issuing the mutation again.
-    verify_stalled_writes(active, tokens)
+    verify_stalled_writes(active, tokens, waits)
     result = handoff(lab, first, second, owner, neighbor)
     after = sessions(survivor.traffic)
     assert all(after[k] > before[k] for k in LANGUAGES)

@@ -181,9 +181,10 @@ the [client](client-failover.md) handles both outcomes.
 In a later four-guest run, the file service completed 10,538 of 12,000
 workflows. All 84,833 issued commands received replies. Full queues
 cost 1,454 starts and eight more missed the scheduling deadline.
-The controller skipped restore. Native recovery tests overlapped the
-start of the run. In the first minute, 38 of 60 samples showed all
-32 slots occupied. By 90 seconds the client had missed 1,303 starts.
+The workload failed and the controller skipped restore. Both native
+validation suites were running when the pilot began. In the first
+minute, 38 of 60 samples showed all 32 slots occupied. By 90 seconds
+the client had missed 1,303 starts.
 
 In the final 210 seconds, the client missed 159 starts across 11
 one-second intervals. We divided the writer’s WAL sync time by its
@@ -204,11 +205,16 @@ ingress test failed while checking the writes after replay resumed.
 In a directory test, at least one direct write during a replay pause
 did not return the expected `ERR IO`. Those writes bypassed HAProxy.
 
-The old assertions discarded the reply categories. A later pass
-cannot explain any of these failures. When a reply check fails, the
-drills now report its stage and category without logging the reply.
-The [ingress test](cluster.md) still requires all 36 replies during
-the pause and verifies every write after recovery.
+A later transfer CI run found one missing write after replay resumed.
+We reproduced the symptom in both services by delaying one direct
+request for three seconds. The old check counted 47 sessions waiting
+for replication. Only 35 held the expected tenant write locks. Readiness
+probes can also wait for replication. The CI log cannot establish
+whether a late request caused that failure.
+
+The [ingress drill](cluster.md) now checks the tenant locks as well as
+the replies. It still requires all 36 writes after recovery. An
+`ERR IO` reply alone cannot establish whether a write committed.
 
 ## Where progress slowed
 
